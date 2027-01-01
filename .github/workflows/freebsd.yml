@@ -116,7 +116,8 @@ jobs:
             cd image
             mv Pharo*.image Pharo.image
             mv Pharo*.changes Pharo.changes
-            ls -l . lib
+            # cmake/Linux.cmake makes the launcher executable, cmake/FreeBSD.cmake does not.
+            chmod +x pharo
             ./pharo --version
             test "$(./pharo Pharo.image eval '6 * 7')" = 42
             PHARO_CI_TESTING_ENVIRONMENT=true ./pharo --logLevel=4 Pharo.image \
