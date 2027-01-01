@@ -5,7 +5,7 @@ name: FreeBSD
 
 on:
   push:
-    branches: [pharo-12]
+    branches: [pharo-12, "ci/freebsd*"]
     paths: &paths
       - '.github/workflows/freebsd.yml'
       - 'CMakeLists.txt'
