@@ -1,0 +1,25 @@
+name: Loop placement
+# The VM and the image the Pharo project distributes, launched again and again with the same arrangement of machine code.
+on: [push]
+permissions: {contents: read}
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: {box: [1, 2, 3, 4, 5]}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure
+        run: |
+          mkdir -p out vm image; sed -n '1,/^$/p' /proc/cpuinfo > out/cpu.txt; grep -m1 'model name' out/cpu.txt
+          curl -fsSL -o pcre.deb http://deb.debian.org/debian/pool/main/p/pcre3/libpcre3_8.39-15_amd64.deb; ldconfig -p | grep -q 'libpcre\.so\.3' || sudo dpkg -i pcre.deb
+          curl -fsSL -o vm.zip https://files.pharo.org/vm/pharo-spur64-headless/Linux-x86_64/latest12.zip && unzip -q vm.zip -d vm
+          curl -fsSL -o i.zip https://files.pharo.org/image/150/Pharo15.0-SNAPSHOT.build.394.sha.4c4afc94b6.arch.64bit.zip && unzip -q i.zip -d image && mv image/*.image image/Pharo.image && mv image/*.changes image/Pharo.changes
+          echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope
+          V=$PWD/vm; s=""; for k in 2 8 9 14 26 30 33 57; do s="$s s$k:$V:$k:-:aslr"; done; for k in 9 30; do s="$s n$k:$V:$k:-:noaslr"; done
+          python3 split.py out/s 8 $PWD/image/Pharo.image $s
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "loop-placement-${{ matrix.box }}", path: out}
