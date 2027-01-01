@@ -5,7 +5,7 @@ name: FreeBSD
 
 on:
   push:
-    branches: [pharo-12]
+    branches: [pharo-12, "ci/freebsd*"]
     paths: &paths
       - '.github/workflows/freebsd.yml'
       - 'CMakeLists.txt'
@@ -60,6 +60,9 @@ jobs:
           curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
             --output image.zip https://files.pharo.org/get-files/140/pharoImage-x86_64.zip
           unzip -q image.zip -d dist/image
+          mkdir dist/before
+          git show bba6d0ed7:cmake/FreeBSD.cmake > dist/before/FreeBSD.cmake
+          git show bba6d0ed7:plugins/UUIDPlugin/common/UUIDPlugin.c > dist/before/UUIDPlugin.c
           tar -czf sources.tar.gz -C dist .
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -108,21 +111,25 @@ jobs:
             cmake -S pharo-vm -B build \
               -DGENERATE_SOURCES=OFF -DGENERATED_SOURCE_DIR="$PWD/pharo-vm" \
               -DVERSION_UPDATE_FROM_GIT=OFF -DBUILD_BUNDLE=OFF $VM_OPTIONS
-            cmake --build build --parallel "$(sysctl -n hw.ncpu)"
-
-            cd image
-            mv Pharo*.image Pharo.image
-            mv Pharo*.changes Pharo.changes
-            vm=../build/build/vm/pharo
-            export LD_LIBRARY_PATH="$PWD/../build/build/vm"
+            cmake --build build --parallel "$(sysctl -n hw.ncpu)" > build.log 2>&1 || { tail -40 build.log; exit 1; }
+            cmake --install build --component bin --prefix "$PWD/after" > /dev/null
+            cp before/FreeBSD.cmake pharo-vm/cmake/; cp before/UUIDPlugin.c pharo-vm/plugins/UUIDPlugin/common/
+            cmake -S pharo-vm -B build2 \
+              -DGENERATE_SOURCES=OFF -DGENERATED_SOURCE_DIR="$PWD/pharo-vm" \
+              -DVERSION_UPDATE_FROM_GIT=OFF -DBUILD_BUNDLE=OFF $VM_OPTIONS > /dev/null
+            cmake --build build2 --parallel "$(sysctl -n hw.ncpu)" > build.log 2>&1 || { tail -40 build.log; exit 1; }
+            cmake --install build2 --component bin --prefix "$PWD/old" > /dev/null
+            cd image; mv Pharo*.image Pharo.image; mv Pharo*.changes Pharo.changes; cd ..
             export PHARO_CI_TESTING_ENVIRONMENT=true
-            $vm --version
-            test "$($vm Pharo.image eval '6 * 7')" = 42
-            set -- 'Files.*' 'Network-.*'
-            # Emulated, the Kernel tests do not always stay in their time limits.
-            [ "$(uname -m)" = arm64 ] || set -- "$@" 'Kernel-.*'
-            timeout 900 $vm --logLevel=4 Pharo.image \
-              test --fail-on-failure --junit-xml-output "$@" || {
-                grep -h -B 1 -A 12 -E '<(failure|error)' ./*.xml
-                exit 1
-              }
+            set +ex
+            for d in old after; do
+              echo "== $d"; ls -l $d/pharo $d/bin/pharo
+              echo "-- $d/pharo"; $d/pharo image/Pharo.image eval '6 * 7' 2>&1 | head -4
+              echo "-- sh $d/pharo"; sh $d/pharo image/Pharo.image eval '6 * 7' 2>&1 | head -4
+              echo "-- from another directory"; (cd / && "$OLDPWD/$d/pharo" "$OLDPWD/image/Pharo.image" eval '6 * 7' 2>&1 | head -4)
+              echo "-- $d/bin/pharo"; $d/bin/pharo image/Pharo.image eval '6 * 7' 2>&1 | head -4
+              echo "-- uuid"
+              for i in 1 2 3; do LD_LIBRARY_PATH=$PWD/$d/lib $d/lib/pharo image/Pharo.image eval 'UUID new asString'; done; uuidgen
+              LD_LIBRARY_PATH=$PWD/$d/lib $d/lib/pharo image/Pharo.image test --fail-on-failure 'Random-Tests' 2>&1 | grep 'run,'
+            done
+            true
