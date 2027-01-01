@@ -1,0 +1,26 @@
+name: Linux
+on: push
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { fetch-depth: 0 }
+      - run: |
+          git fetch --quiet --tags https://github.com/pharo-project/pharo-vm.git
+          sudo apt-get update -q; sudo apt-get install -q -y uuid-dev libssl-dev libffi-dev
+          cmake -S . -B build -DICEBERG_DEFAULT_REMOTE=httpsUrl -DBUILD_BUNDLE=OFF
+          cmake --build build -j4
+          curl -fsSL --retry 5 -o image.zip https://files.pharo.org/get-files/140/pharoImage-x86_64.zip
+          unzip -q image.zip -d image; cd image; mv Pharo*.image Pharo.image; mv Pharo*.changes Pharo.changes
+          export LD_LIBRARY_PATH=$PWD/../build/build/vm; vm=../build/build/vm/pharo
+          $vm --version
+          test "$($vm Pharo.image eval '6 * 7')" = 42 && echo 42
+          PHARO_CI_TESTING_ENVIRONMENT=true $vm --logLevel=4 Pharo.image test --junit-xml-output 'Kernel-.*' 'Files.*' 'Network-.*'
