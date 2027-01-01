@@ -100,15 +100,23 @@ jobs:
           run: |
             set -eux
             freebsd-version
+            cat > /tmp/m.c <<'X'
+            #include <sys/mman.h>
+            #include <stdio.h>
+            #include <errno.h>
+            int main(void){
+              void *a=(void*)0x320000000; 
+              void *h=mmap(a,4096,3,MAP_ANON|MAP_PRIVATE,-1,0); printf("hint %p\n",h);
+              void *f=mmap(a,4096,3,MAP_ANON|MAP_PRIVATE|MAP_FIXED|MAP_EXCL,-1,0); printf("excl %p\n",f);
+              errno=0; f=mmap(a,4096,3,MAP_ANON|MAP_PRIVATE|MAP_FIXED|MAP_EXCL,-1,0); printf("taken %p errno %d\n",f,errno);
+              errno=0; f=mmap((void*)0x7ffffffff000000,4096,3,MAP_ANON|MAP_PRIVATE|MAP_FIXED|MAP_EXCL,-1,0); printf("beyond %p errno %d\n",f,errno);
+              return 0; }
+            X
+            cc -o /tmp/m /tmp/m.c && /tmp/m; limits; id
             tar -xzf sources.tar.gz
-            # No display in the VM, and files.pharo.org has no third-party
-            # libraries for FreeBSD: leave the libraries of the GUI and git out.
             cmake -S pharo-vm -B build \
               -DGENERATE_SOURCES=OFF -DGENERATED_SOURCE_DIR="$PWD/pharo-vm" \
-              -DVERSION_UPDATE_FROM_GIT=OFF \
-              -DFEATURE_LIB_SDL2=OFF -DFEATURE_LIB_CAIRO=OFF \
-              -DFEATURE_LIB_FREETYPE2=OFF -DFEATURE_LIB_GIT2=OFF \
-              -DFEATURE_LIB_ARCHIVE=OFF \
+              -DVERSION_UPDATE_FROM_GIT=OFF -DBUILD_BUNDLE=OFF \
               $VM_OPTIONS
             cmake --build build --parallel "$(sysctl -n hw.ncpu)"
             cmake --install build --component bin --prefix "$PWD/image"
