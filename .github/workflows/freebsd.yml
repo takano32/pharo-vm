@@ -61,12 +61,13 @@ jobs:
           curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
             --output image.zip https://files.pharo.org/get-files/140/pharoImage-x86_64.zip
           unzip -q image.zip -d dist/image
-          ls -l dist/image
+          # Artifacts lose the executable bits; an archive keeps them.
+          tar -czf sources.tar.gz -C dist .
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: freebsd-input
-          path: dist
+          path: sources.tar.gz
           retention-days: 3
 
   freebsd:
@@ -99,6 +100,7 @@ jobs:
           run: |
             set -eux
             freebsd-version
+            tar -xzf sources.tar.gz
             # No display in the VM, and files.pharo.org has no third-party
             # libraries for FreeBSD: leave the libraries of the GUI and git out.
             cmake -S pharo-vm -B build \
@@ -120,3 +122,12 @@ jobs:
             PHARO_CI_TESTING_ENVIRONMENT=true ./pharo --logLevel=4 Pharo.image \
               test --junit-xml-output 'Kernel-.*' 'Files.*' 'Network-.*' || true
             ls
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-results ${{ matrix.name }}
+          path: |
+            image/*.xml
+            image/*.log
+            image/crash.dmp
