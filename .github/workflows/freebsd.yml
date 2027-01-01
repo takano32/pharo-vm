@@ -5,7 +5,7 @@ name: FreeBSD
 
 on:
   push:
-    branches: [pharo-12]
+    branches: [pharo-12, "ci/freebsd*"]
     paths: &paths
       - '.github/workflows/freebsd.yml'
       - 'CMakeLists.txt'
@@ -120,7 +120,7 @@ jobs:
             test "$($vm Pharo.image eval '6 * 7')" = 42
             set -- 'Files.*' 'Network-.*'
             # Emulated, the Kernel tests do not always stay in their time limits.
-            [ "$(uname -m)" = arm64 ] || set -- "$@" 'Kernel-.*'
+            set -- "$@" 'Kernel-.*'
             timeout 900 $vm --logLevel=4 Pharo.image \
               test --fail-on-failure --junit-xml-output "$@" || {
                 grep -h -B 1 -A 12 -E '<(failure|error)' ./*.xml
