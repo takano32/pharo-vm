@@ -56,6 +56,8 @@ jobs:
           done
           cmake --install build --component c-src --prefix dist
 
+          git show bba6d0ed7:src/unix/memoryUnix.c > dist/pharo-vm/memoryUnix.orig.c
+
       - name: Download the image
         run: |
           curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
@@ -129,11 +131,19 @@ jobs:
             lib/pharo Pharo.image eval '6 * 7'
             test "$(lib/pharo Pharo.image eval '6 * 7')" = 42
             date
-            lib/pharo --logLevel=4 Pharo.image \
+            lib/pharo --logLevel=4 --maxOldSpaceSize=4G Pharo.image \
               test --junit-xml-output 'Kernel-.*' 'Files.*' 'Network-.*' || echo "EXIT $?"
             date
             mkdir sel; mv *.xml *.log crash.dmp sel/ || true
-            timeout 1500 lib/pharo --logLevel=4 Pharo.image test --junit-xml-output '.*' || echo "EXIT $?"
+            if [ -z "$VM_OPTIONS" ]; then
+              cp ../pharo-vm/memoryUnix.orig.c ../pharo-vm/src/unix/memoryUnix.c
+              cmake --build ../build --parallel 4 | tail -2
+              export LD_LIBRARY_PATH="$PWD/../build/build/vm"
+              echo "CHECK unfixed"; ../build/build/vm/pharo Pharo.image eval '6 * 7' 2>&1 | head -5 || true
+              echo "CHECK unfixed, 1 GB data limit"; (ulimit -d 1048576; ../build/build/vm/pharo Pharo.image eval '6 * 7' 2>&1 | head -5; /tmp/m) || true
+              export LD_LIBRARY_PATH="$PWD/lib"
+            fi
+            timeout 1500 lib/pharo --logLevel=4 --maxOldSpaceSize=4G Pharo.image test --junit-xml-output '.*' || echo "EXIT $?"
             date
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
