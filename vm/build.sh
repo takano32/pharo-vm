@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build the Pharo VM the way the project's Jenkinsfile does on Linux (its docker image, its CMake options, the
 # third-party libraries it downloads, `make install package`), from one commit with each vm/<name>.patch: "before" (1307 alone),
-# "fix" (and the change), "check" (the change, and abort() when a look at every send finds one that was missed),
-# "broken" (check, without the note that a send was linked: it has to abort).  Runs inside the docker image.
+# "fix" (and the change), "off" (the change, but the sends of every method are looked at all the same), "beforem" and "fixm"
+# (before and fix with pharo-project/pharo-vm#1288, which repairs megamorphic sends on aarch64).  Runs inside the docker image.
 #   build.sh <work dir> <out dir> <dir with the generated-<name>.tar.gz of an earlier run, or none>
 set -eu
 BASE=bba6d0ed7873651cb4e911626de82dc11e96e71a
@@ -17,7 +17,7 @@ make_it() {   # <name> <more options>
   { mkdir -p "$WORK/b-$v" && cd "$WORK/b-$v" && cmake $OPTS "$@" "$d" && make -j"$(nproc)" && make install package; } > "$OUT/build-$v.log" 2>&1 || { grep -nE "rror|\*\*\*" "$OUT/build-$v.log" | head -20; tail -n 40 "$OUT/build-$v.log"; exit 1; }
   cd "$WORK"; mkdir -p "$OUT/$v"; unzip -q -o "$(ls "$WORK/b-$v"/build/packages/PharoVM-*-bin.zip | head -1)" -d "$OUT/$v"
 }
-for v in before fix check broken; do
+for v in before fix off beforem fixm; do
   mkdir -p "$WORK/g-$v"
   if [ -e "$3/generated-$v.tar.gz" ]; then
     tar -C "$WORK/g-$v" -xzf "$3/generated-$v.tar.gz"

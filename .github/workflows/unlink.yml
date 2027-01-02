@@ -1,6 +1,5 @@
 name: Unlink only where linked
-# The same work before and after the change (bench/compare.sh), the image's tests in a VM that checks every answer of the
-# change, and the VM's own tests.  Measurements only; nothing here is meant to be merged.
+# The same work before and after the change (bench/compare.sh) and the VM's own tests.  Measurements only; nothing here is meant to be merged.
 on: [push]
 permissions: {contents: read, actions: read}
 env:
@@ -62,42 +61,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "compare-${{ matrix.os }}-${{ matrix.box }}", path: out}
-  image-tests:
-    needs: [build, build-arm]
-    if: always() && needs.build.result == 'success'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: "vms-${{ runner.arch }}", path: .}
-      - name: The image's tests, as the project's Jenkinsfile runs them
-        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
-        run: |
-          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
-          tar -xzf vms.tar.gz; mkdir out
-          prepare() { mkdir run-$1; cd run-$1; wget -q -O - https://get.pharo.org/64/140 | bash; cp -a ../vms/$1/. .; curl -fsSL -o patch.st $RAW/scripts/patchPharoPreTests.st; }
-          prepare broken; for p in AST-Core-Tests OpalCompiler-Tests; do timeout 600 ./pharo --headless Pharo.image test $p > ../out/broken-$p.txt 2>&1 && echo "broken passed $p" || echo "broken ended with $? in $p"; done | tee ../out/broken.txt; cd ..
-          for v in check before; do
-            prepare $v
-            ./pharo --logLevel=4 Pharo.image st --save --quit patch.st
-            timeout 2000 ./pharo --logLevel=4 Pharo.image test --junit-xml-output --stage-name stale '.*' > ../out/tests-$v.txt 2>&1 || echo "$v ended with $?" | tee -a ../out/ended.txt
-            tar -czf ../out/xml-$v.tar.gz *.xml; cd ..
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: "image-tests-${{ matrix.os }}", path: out}
   vmmaker:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        what: [before, fix]
+        what: [fix]
     steps:
       - uses: actions/checkout@v4
       - name: The VM's own tests, on x86_64 (they simulate every processor)

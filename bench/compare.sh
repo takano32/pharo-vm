@@ -24,7 +24,7 @@ run() {   # <arm> <job> <round>
 }
 python3 "$B/start.py" 3 "$W/memory.so" "$W/image" "$VMS/fix/lib/pharo"
 for r in $(seq "${ROUNDS:-4}"); do
-  for a in $(shuf -e before-default fix-default); do for job in start browser save compiler ide tests nine; do run $a $job $r; done; done
-  for a in $(shuf -e before-8m fix-8m); do for job in compiler ide; do run $a $job $r; done; done
+  for a in $(shuf -e before-default fix-default off-default beforem-default fixm-default); do for job in ide compiler; do run $a $job $r; done; done
+  for a in $(shuf -e before-8m fix-8m beforem-8m fixm-8m); do run $a ide $r; done
 done
 rm -rf "$OUT/maps"; cd "$OUT"; tar -czf samples.tar.gz *.samples; rm -f *.samples
