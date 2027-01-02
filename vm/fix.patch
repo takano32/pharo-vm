@@ -1,65 +1,3 @@
-diff --git a/include/pharovm/common/sq.h b/include/pharovm/common/sq.h
-index fc09e2c87..2291e9a09 100644
---- a/include/pharovm/common/sq.h
-+++ b/include/pharovm/common/sq.h
-@@ -25,6 +25,7 @@
- 
- #include "memoryAccess.h"
- #include "virtualMachine.h"
-+#include "pharovm/lpUnlink.h"
- 
- 
- #define true	1
-diff --git a/include/pharovm/lpUnlink.h b/include/pharovm/lpUnlink.h
-new file mode 100644
-index 000000000..389f6eb46
---- /dev/null
-+++ b/include/pharovm/lpUnlink.h
-@@ -0,0 +1,44 @@
-+/* Trial only: switch off the answer of the code zone (LP_UNLINK=walk), and count what
-+   unlinkSendsOf:isMNUSelector: does (LP_UNLINK_COUNT=<file>, appended to at exit).
-+   Outcomes: 0 the zone said no; 1 walked and found nothing; 2 walked and found; 3 doesNotUnderstand:.
-+   With LP_UNLINK=walk an outcome 0 is also counted as the 1 (or 2, which would be an error) of its walk. */
-+#pragma once
-+#include <stdio.h>
-+#include <stdlib.h>
-+#include <string.h>
-+#include <unistd.h>
-+
-+static long lpUnlinkCounts[4], lpUnlinkWalked[4], lpUnlinkLast0;
-+
-+static void lpUnlinkPrint(void)
-+{
-+	FILE *f = fopen(getenv("LP_UNLINK_COUNT"), "a");
-+	if (f == NULL) return;
-+	fprintf(f, "UNLINK pid %d zone-said-no %ld %ld found-nothing %ld %ld found %ld %ld mnu %ld %ld wrong %ld\n", (int)getpid(),
-+		lpUnlinkCounts[0], lpUnlinkWalked[0], lpUnlinkCounts[1], lpUnlinkWalked[1],
-+		lpUnlinkCounts[2], lpUnlinkWalked[2], lpUnlinkCounts[3], lpUnlinkWalked[3], lpUnlinkLast0 >> 1);
-+	fclose(f);
-+}
-+
-+static inline long lpCountUnlink(long outcome, long methods)
-+{
-+	static int asked;
-+	if (!asked) {
-+		asked = getenv("LP_UNLINK_COUNT") != NULL ? 1 : -1;
-+		if (asked > 0) atexit(lpUnlinkPrint);
-+	}
-+	if (asked < 0) return 0;
-+	lpUnlinkCounts[outcome]++;
-+	lpUnlinkWalked[outcome] += methods;
-+	/* The zone said no and the walk found something: must never happen. */
-+	if (outcome == 0) lpUnlinkLast0 |= 1;
-+	else { if (outcome == 2 && (lpUnlinkLast0 & 1)) lpUnlinkLast0 += 2; lpUnlinkLast0 &= ~1L; }
-+	return 0;
-+}
-+
-+static inline long lpUnlinkWalks(void)
-+{
-+	static int walks;
-+	if (!walks) { const char *setting = getenv("LP_UNLINK"); walks = setting != NULL && !strcmp(setting, "walk") ? 1 : -1; }
-+	return walks > 0;
-+}
 diff --git a/smalltalksrc/VMMaker/CogMethodZone.class.st b/smalltalksrc/VMMaker/CogMethodZone.class.st
 index 2fa95340e..38b9f0a23 100644
 --- a/smalltalksrc/VMMaker/CogMethodZone.class.st
@@ -200,7 +138,7 @@ index 2fa95340e..38b9f0a23 100644
  CogMethodZone >> setInterpreter: aCoInterpreter objectRepresentation: anObjectRepresentation cogit: aCogit [
  	<doNotGenerate>
 diff --git a/smalltalksrc/VMMaker/Cogit.class.st b/smalltalksrc/VMMaker/Cogit.class.st
-index fca60e87b..9caa1c9f3 100644
+index fca60e87b..36059eb13 100644
 --- a/smalltalksrc/VMMaker/Cogit.class.st
 +++ b/smalltalksrc/VMMaker/Cogit.class.st
 @@ -5973,6 +5973,7 @@ Cogit >> fillInMegamorphicICHeader: pic numArgs: numArgs selector: selector [
@@ -275,27 +213,17 @@ index fca60e87b..9caa1c9f3 100644
  		(objectMemory isYoung: aSelectorOop) ifTrue:
  			[methodZone ensureInYoungReferrers: cogMethod] ].
  ]
-@@ -11845,6 +11854,12 @@ Cogit >> unlinkSendsOf: selector isMNUSelector: isMNUSelector [
+@@ -11845,6 +11854,10 @@ Cogit >> unlinkSendsOf: selector isMNUSelector: isMNUSelector [
  	<var: #cogMethod type: #'CogMethod *'>
  	methodZoneBase ifNil: [^self].
  
 +	"Most selectors are not in the zone at all, for example those of new methods.
 +	 For them the zone answers without a look at every method."
-+	(isMNUSelector or: [methodZone mayHaveSelector: selector]) ifFalse:
-+		[self cCode: [self lpCountUnlink: 0 _: methodZone numMethods] inSmalltalk: [].
-+		 (self cCode: [self lpUnlinkWalks] inSmalltalk: [false]) ifFalse: [^self]].
++	(isMNUSelector or: [methodZone mayHaveSelector: selector]) ifFalse: [^self].
 +
  	self enableCodeZoneWriteDuring: [  
  		cogMethod := self cCoerceSimple: methodZoneBase to: #'CogMethod *'.
  		mustScanAndUnlink := false.
-@@ -11872,6 +11887,7 @@ Cogit >> unlinkSendsOf: selector isMNUSelector: isMNUSelector [
- 							[methodZone freeMethod: cogMethod]].
- 					 cogMethod := methodZone methodAfter: cogMethod]]].
- 
-+	self cCode: [self lpCountUnlink: (isMNUSelector ifTrue: [3] ifFalse: [mustScanAndUnlink ifTrue: [2] ifFalse: [1]]) _: methodZone numMethods] inSmalltalk: [].
- 	mustScanAndUnlink ifFalse:
- 		[^self].
- 
 diff --git a/smalltalksrc/VMMaker/SpurMemoryManager.class.st b/smalltalksrc/VMMaker/SpurMemoryManager.class.st
 index 238531165..d46af1573 100644
 --- a/smalltalksrc/VMMaker/SpurMemoryManager.class.st
@@ -308,3 +236,105 @@ index 238531165..d46af1573 100644
  	| hash |
  	hash := self rawHashBitsOf: objOop.
  	hash = 0 ifTrue:
+diff --git a/smalltalksrc/VMMakerTests/VMSelectorsInZoneTest.class.st b/smalltalksrc/VMMakerTests/VMSelectorsInZoneTest.class.st
+new file mode 100644
+index 000000000..fa09a927e
+--- /dev/null
++++ b/smalltalksrc/VMMakerTests/VMSelectorsInZoneTest.class.st
+@@ -0,0 +1,96 @@
++"
++I check the answer of the code zone to the question whether a method or PIC in it has a selector, which spares Cogit>>unlinkSendsOf:isMNUSelector: a visit to every method. `No` has to be true whatever happened to the methods and the selectors; `yes` may be wrong.
++"
++Class {
++	#name : 'VMSelectorsInZoneTest',
++	#superclass : 'VMPrimitiveCallAbstractTest',
++	#category : 'VMMakerTests-JitTests',
++	#package : 'VMMakerTests',
++	#tag : 'JitTests'
++}
++
++{ #category : 'methods under test' }
++VMSelectorsInZoneTest >> methodToCompile [
++
++	^ 17
++]
++
++{ #category : 'helpers' }
++VMSelectorsInZoneTest >> selectorWithHash: anInteger [
++
++	| selector |
++	selector := self newOldSpaceObjectWithSlots: 0.
++	memory setHashBitsOf: selector to: anInteger.
++	^ selector
++]
++
++{ #category : 'tests' }
++VMSelectorsInZoneTest >> testEmptyZoneHasNoSelector [
++
++	self deny: (cogit methodZone mayHaveSelector: (self selectorWithHash: 1234))
++]
++
++{ #category : 'tests' }
++VMSelectorsInZoneTest >> testImmediateSelectorMayAlwaysBeThere [
++	"It has no hash in a header."
++
++	self assert: (cogit methodZone mayHaveSelector: (memory integerObjectOf: 7))
++]
++
++{ #category : 'tests' }
++VMSelectorsInZoneTest >> testSelectorOfMegamorphicPICIsThere [
++
++	| selector |
++	selector := self selectorWithHash: 1234.
++	cogit cogMegamorphicICSelector: selector numArgs: 1.
++	self assert: (cogit methodZone mayHaveSelector: selector)
++]
++
++{ #category : 'tests' }
++VMSelectorsInZoneTest >> testSelectorOfMethodIsThereAndAnotherIsNot [
++
++	| selector |
++	selector := self selectorWithHash: 1234.
++	self jitMethod: (self findMethod: #methodToCompile) selector: selector.
++	self assert: (cogit methodZone mayHaveSelector: selector).
++	self deny: (cogit methodZone mayHaveSelector: (self selectorWithHash: 1235))
++]
++
++{ #category : 'tests' }
++VMSelectorsInZoneTest >> testSelectorsAreForgottenWithTheMethods [
++
++	| selector |
++	selector := self selectorWithHash: 1234.
++	self jitMethod: (self findMethod: #methodToCompile) selector: selector.
++	cogit methodZone clearCogCompiledCode.
++	self deny: (cogit methodZone mayHaveSelector: selector)
++]
++
++{ #category : 'tests' }
++VMSelectorsInZoneTest >> testSelectorsOfSurvivorsAreThereAfterCompaction [
++
++	| gone kept method |
++	gone := self selectorWithHash: 1234.
++	kept := self selectorWithHash: 1235.
++	method := self jitMethod: (self findMethod: #methodToCompile) selector: gone.
++	self jitMethod: (self findMethod: #methodToCompile) selector: kept.
++	cogit methodZone freeMethod: method.
++	cogit methodZone planCompaction.
++	cogit methodZone relocateMethodsPreCompaction.
++	cogit methodZone compactCompiledCode.
++	self deny: (cogit methodZone mayHaveSelector: gone).
++	self assert: (cogit methodZone mayHaveSelector: kept)
++]
++
++{ #category : 'tests' }
++VMSelectorsInZoneTest >> testSelectorThatBecameAnotherIsThere [
++
++	| old new method |
++	old := self selectorWithHash: 1234.
++	new := self selectorWithHash: 1235.
++	method := self jitMethod: (self findMethod: #methodToCompile) selector: old.
++	memory forward: old to: new.
++	cogit followForwardedLiteralsIn: method.
++	self assert: method selector equals: new.
++	self assert: (cogit methodZone mayHaveSelector: new)
++]
