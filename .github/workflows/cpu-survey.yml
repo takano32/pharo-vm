@@ -1,0 +1,104 @@
+name: CPU survey
+# Where the Pharo VM loses time to how processors are built. The VM is built once as the project has it and once
+# for every patch in vm/. Every runner then times the nine tasks with each; a runner whose processor lets its
+# counters be read also runs every task under them (perf stat, perf record).
+on: [push]
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the VMs
+        run: |
+          grep -m1 'model name' /proc/cpuinfo; nproc; gcc --version | head -1
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends cmake gcc g++ make unzip curl libffi-dev uuid-dev libssl-dev
+          bash vm/build.sh "$RUNNER_TEMP/work" "$RUNNER_TEMP/vms"
+          tar -C "$RUNNER_TEMP" -czf vms.tar.gz vms
+      - uses: actions/upload-artifact@v4
+        with: {name: vms-x86_64, path: vms.tar.gz}
+  build-arm:
+    needs: build
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-x86_64, path: x86}
+      - name: Build the VMs from the C generated on x86_64
+        run: |
+          grep -m1 -E 'model name|CPU part' /proc/cpuinfo; nproc; gcc --version | head -1
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends cmake gcc g++ make unzip curl libffi-dev uuid-dev libssl-dev
+          mkdir x86/x && tar -C x86/x -xzf x86/vms.tar.gz
+          bash vm/build.sh "$RUNNER_TEMP/work" "$RUNNER_TEMP/vms" "$PWD/x86/x/vms"
+          tar -C "$RUNNER_TEMP" -czf vms.tar.gz vms
+      - uses: actions/upload-artifact@v4
+        with: {name: vms-aarch64, path: vms.tar.gz}
+  survey:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+        box: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        only: ['']
+        include:      # more draws for a processor whose counters can be read: these stop at once on any other
+          - {os: ubuntu-24.04, box: 11, only: counters}
+          - {os: ubuntu-24.04, box: 12, only: counters}
+          - {os: ubuntu-24.04, box: 13, only: counters}
+          - {os: ubuntu-24.04, box: 14, only: counters}
+          - {os: ubuntu-24.04, box: 15, only: counters}
+          - {os: ubuntu-24.04, box: 16, only: counters}
+          - {os: ubuntu-24.04, box: 17, only: counters}
+          - {os: ubuntu-24.04, box: 18, only: counters}
+          - {os: ubuntu-22.04, box: 11, only: counters}
+          - {os: ubuntu-22.04, box: 12, only: counters}
+          - {os: ubuntu-22.04, box: 13, only: counters}
+          - {os: ubuntu-22.04, box: 14, only: counters}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-x86_64, path: .}
+      - name: Survey
+        env:
+          SURVEY_ONLY_WITH_COUNTERS: ${{ matrix.only }}
+          SURVEY_SEED: ${{ matrix.box }}
+        run: |
+          tar -C "$RUNNER_TEMP" -xzf vms.tar.gz
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 || true
+          sudo apt-get update -qq || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends linux-tools-common "linux-tools-$(uname -r)" || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends linux-tools-generic || true
+          SURVEY_OUT="$PWD/out" SURVEY_VMS="$RUNNER_TEMP/vms" python3 survey.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "survey-${{ matrix.os }}-${{ matrix.box }}", path: out}
+  survey-arm:
+    needs: build-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-22.04-arm]
+        box: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-aarch64, path: .}
+      - name: Survey
+        env:
+          SURVEY_SEED: ${{ matrix.box }}
+        run: |
+          tar -C "$RUNNER_TEMP" -xzf vms.tar.gz
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 || true
+          sudo apt-get update -qq || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends linux-tools-common "linux-tools-$(uname -r)" || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends linux-tools-generic || true
+          SURVEY_OUT="$PWD/out" SURVEY_VMS="$RUNNER_TEMP/vms" python3 survey.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "survey-${{ matrix.os }}-${{ matrix.box }}", path: out}

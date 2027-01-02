@@ -1,0 +1,55 @@
+diff --git a/src/unix/memoryUnix.c b/src/unix/memoryUnix.c
+index 2451f3301..5a2aad2c7 100644
+--- a/src/unix/memoryUnix.c
++++ b/src/unix/memoryUnix.c
+@@ -3,6 +3,7 @@
+ #include <fcntl.h>
+ #include <signal.h>
+ #include <errno.h>
++#include <stdlib.h>
+ 
+ 
+ #define roundDownToPage(v) ((v)&pageMask)
+@@ -122,6 +123,26 @@ static sqInt pageSize = 0;
+ static usqInt pageMask = 0;
+ int mmapErrno = 0;
+ 
++/* Ask the kernel to back a mapping with transparent huge pages. Where the system's setting is "madvise"
++ * (the default of Debian and Ubuntu) anonymous memory gets them only when asked like this.
++ * The object memory is tens of megabytes that the garbage collector walks in no particular order: with
++ * 4 KB pages most of those reads miss the TLB.
++ * LP_HUGE_PAGES is a measuring aid, so that one binary can be timed with and without:
++ * 0 none, 1 the object memory, 2 the JIT's code zone, 3 both (the default). */
++static void
++adviseHugePages(void *address, usqInt size, int what)
++{
++#if defined(MADV_HUGEPAGE)
++	static int wanted = -1;
++	if (wanted < 0) {
++		const char *setting = getenv("LP_HUGE_PAGES");
++		wanted = setting ? atoi(setting) : 3;
++	}
++	if ((wanted & what) && address && size >= 2 * 1024 * 1024)
++		madvise(address, size, MADV_HUGEPAGE);
++#endif
++}
++
+ 
+ void
+ sqMakeMemoryExecutableFromTo(unsigned long startAddr, unsigned long endAddr)
+@@ -176,6 +197,7 @@ void* allocateJITMemory(usqInt desiredSize, usqInt desiredPosition){
+ 		logErrorFromErrno("Could not allocate JIT memory");
+ 		exit(1);
+ 	}
++	adviseHugePages(result, alignedSize, 2);
+ 
+ 	return result;
+ }
+@@ -227,6 +249,7 @@ sqAllocateMemory(usqInt minHeapSize, usqInt desiredHeapSize, usqInt desiredBaseA
+ 	}
+ #endif
+ 
++	adviseHugePages(heap, heapLimit, 1);
+ 	logDebug("Requested memory size: %zu at: %p, aligned size: %zu at: %p, obtained at: %p" , desiredHeapSize, desiredBaseAddress, heapLimit, desiredBaseAddressAligned, heap);
+ 	return (usqInt) heap;
+ }
