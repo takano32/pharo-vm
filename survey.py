@@ -1,6 +1,13 @@
 """One runner: which processor it has and whether its counters can be read, and then, with the VMs of vm/build.sh:
 
   ab      the nine tasks, each configuration of CONFIGS once a round in random order (time only; every runner)
+  prices  what a mispredicted return, a division, a store read back, a page-table walk and a cache miss cost here
+  far     the JIT's code for one loop, run without the VM (jitplace, from the branch measure/jit-placement, in jp/):
+          the loop and the method it calls moved apart 64 bytes at a time, and launch after launch with a heartbeat
+  rss     how much memory the VM holds just after the start and after a full collection, with a full and a small image
+  start   how long the start of an image takes
+  modes   ab, rss and start once more under each system setting for transparent huge pages (needs sudo; SURVEY_MODES=1)
+  guest   Linux inside Pharo (linux-pharo), a shell loop and a grep, under `perf stat` (the same runners; SURVEY_GUEST=1)
   counts  each task alone under `perf stat`, one group of events after another (runners whose counters can be read)
   record  each task alone under `perf record`: where the cycles and the mispredicted branches are (the same runners)
 
@@ -9,13 +16,16 @@ SURVEY_PARTS picks the parts (default: all that the runner can do), SURVEY_ROUND
 import collections, glob, os, platform, random, re, shutil, subprocess, sys, time
 
 OUT = os.environ.get("SURVEY_OUT", "out"); W = os.environ.get("SURVEY_WORK", "."); VMS = os.environ.get("SURVEY_VMS", "vms")
-PARTS = os.environ.get("SURVEY_PARTS", "probe,ab,counts,record").split(",")
+PARTS = os.environ.get("SURVEY_PARTS", "probe,prices,far,ab,rss,start,counts,record,modes,guest").split(",")
 ROUNDS = int(os.environ.get("SURVEY_ROUNDS", "8")); SEED = int(os.environ.get("SURVEY_SEED", "1"))
 OUT, W, VMS = (os.path.abspath(p) for p in (OUT, W, VMS))
 for d in ("", "/t", "/c", "/r"): os.makedirs(OUT + d, exist_ok=True)
 T = time.time(); ARCH = platform.machine()
 TASKS = ["interpreted", "compiled", "sends", "memory", "allocation", "integers", "collection", "compiler", "symbols"]
+MORE = ["hash", "compare", "multiply", "copy", "divide", "print", "lookup"]
+SUDO = "" if os.geteuid() == 0 else "sudo -n "
 IMAGE_URL = "https://files.pharo.org/image/150/Pharo15.0-SNAPSHOT.build.394.sha.4c4afc94b6.arch.64bit.zip"
+SMALL_URL = "https://files.pharo.org/image/150/latest-minimal-64.zip"
 
 def sh(cmd, limit=3600, show=1500, env=None):
     try: r = subprocess.run(["bash", "-c", cmd], cwd=W, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=limit, env=env)
@@ -50,25 +60,100 @@ def probe():
 
 def fetch():
     sh("mkdir -p image && cd image && [ -e Pharo.image ] || { curl -fsSL -o i.zip " + IMAGE_URL + " && unzip -q -o i.zip && mv *.image Pharo.image && mv *.changes Pharo.changes; }; ls | head")
+    sh("mkdir -p small && cd small && [ -e Pharo.image ] || { curl -fsSL -o i.zip " + SMALL_URL + " && unzip -q -o i.zip && mv *.image Pharo.image && mv *.changes Pharo.changes; }; ls -l | head")
     for d in sorted(glob.glob(f"{VMS}/*/pharo")): sh(f"md5sum {os.path.dirname(d)}/libPharoVMCore.so; " + vm(os.path.basename(os.path.dirname(d)), "eval '6 * 7'"), show=300)
 
+# ---------------------------------------------------------------- prices
+def prices():
+    for k in range(2): sh(f"gcc -O2 -o /tmp/prices {W}/bench/prices.c && /tmp/prices | tee {OUT}/prices-{k}.tsv", 600, 3000 if k == 0 else 0)
+
+# ---------------------------------------------------------------- far
+def far():
+    """Does a loop of the JIT get slower by a cycle when the method it calls lies at some distances (the two then
+    meet in the processor's branch tables), or when a heartbeat interrupts it as in the VM?  The placement inside a
+    64-byte line is the good one throughout (loop at 0, callee at 24)."""
+    if ARCH != "x86_64" or not os.path.exists(f"{W}/jp/jitplace.c"): return
+    os.makedirs(OUT + "/far", exist_ok=True)
+    sh(f"cd {W}/jp && gcc -O2 -o jitplace jitplace.c && ./jitplace calib | tee {OUT}/far/calib.tsv")
+    sh(f"cd {W}/jp && ./jitplace grid compiled 0 262144 64 24 24 8 100000 7 > {OUT}/far/loop-moved.tsv; ./jitplace grid compiled 0 0 8 24 262168 64 100000 7 > {OUT}/far/callee-moved.tsv; wc -l {OUT}/far/*.tsv", 900)
+    for name, env in (("plain", ""), ("beat", "JITPLACE_BEAT_US=2000"), ("sled", "JITPLACE_BEAT_US=2000 JITPLACE_SLED=1")):
+        sh(f"cd {W}/jp && for i in $(seq 64); do {env} ./jitplace grid compiled 0 0 8 24 24 8 200000 11 | tail -1; done > {OUT}/far/launches-{name}.tsv; wc -l {OUT}/far/launches-{name}.tsv", 900, 200)
+    sh(f"cd {W}/jp && ./jitplace calib | tee -a {OUT}/far/calib.tsv", show=200)
+
 # ---------------------------------------------------------------- ab
-# label: (VM, environment, VM options).  aa and h0 run the same way and differ only in the binary; h0 against h1 is
-# one binary with and without huge pages for the object memory; c1 against c3 adds them for a code zone of 4 MB.
+# label: (VM, environment, VM options).  aa is the project's VM; t0 is the trial VM with every trial switched off
+# (the two differ only in where the compiler put things); th, tp, td and tf switch one trial on each (huge pages
+# for the object memory, calls of primitives from fixed code, 32-bit division, prefetching in the collector),
+# ta all four; tc is th with the code zone in a huge page as well;
+# p0 and p1 are the VM that chooses where the JIT puts its methods, without and with huge pages.
+# A trial is off when its variable is absent: the stand-in names keep the environment the same size.
+OFF = "LP_HUGE_PAGES=0 LP_PRIM_CALLX=1 LP_DIV3X=1 LP_PREFETCX=8"
 CONFIGS = {
-    "aa": ("up", "LP_HUGE_PAGES=0", ""),
-    "h0": ("huge-pages", "LP_HUGE_PAGES=0", ""),
-    "h1": ("huge-pages", "LP_HUGE_PAGES=1", ""),
-    "c1": ("huge-pages", "LP_HUGE_PAGES=1", "--codeSize=4m"),
-    "c3": ("huge-pages", "LP_HUGE_PAGES=3", "--codeSize=4m"),
+    "aa": ("up", OFF, ""),
+    "t0": ("trial-slang", OFF, ""),
+    "th": ("trial-slang", OFF.replace("PAGES=0", "PAGES=1"), ""),
+    "tc": ("trial-slang", OFF.replace("PAGES=0", "PAGES=3"), ""),
+    "tp": ("trial-slang", OFF.replace("CALLX", "CALLS"), ""),
+    "td": ("trial-slang", OFF.replace("DIV3X", "DIV32"), ""),
+    "tf": ("trial-slang", OFF.replace("PREFETCX", "PREFETCH"), ""),
+    "ta": ("trial-slang", "LP_HUGE_PAGES=1 LP_PRIM_CALLS=1 LP_DIV32=1 LP_PREFETCH=8", ""),
+    "p0": ("place-huge-slang", OFF, ""),
+    "p1": ("place-huge-slang", OFF.replace("PAGES=0", "PAGES=1"), ""),
 }
-def ab():
-    random.seed(SEED); labels = [l for l in CONFIGS if os.path.exists(f"{VMS}/{CONFIGS[l][0]}/pharo")]
-    for r in range(ROUNDS):
+def have(labels): return [l for l in labels if os.path.exists(f"{VMS}/{CONFIGS[l][0]}/pharo")]
+def ab(prefix="ab", labels=tuple(CONFIGS), rounds=None):
+    random.seed(SEED); labels = have(labels)
+    for r in range(ROUNDS if rounds is None else rounds):
         for l in random.sample(labels, len(labels)):
             name, env, opts = CONFIGS[l]
-            open(f"{OUT}/t/ab-{l}-{r}.txt", "w").write(sh(vm(name, f"st --quit {W}/bench/nine.st 30 100", opts, env), 900, 0))
-        print("ab round", r, f"{time.time()-T:.0f}s", flush=True)
+            open(f"{OUT}/t/{prefix}-{l}-{r}.txt", "w").write(sh(vm(name, f"st --quit {W}/bench/nine.st 30 100", opts, env), 900, 0)
+                                                           + sh(vm(name, f"st --quit {W}/bench/more.st 30 100", opts, env), 900, 0))
+        print(prefix, "round", r, f"{time.time()-T:.0f}s", flush=True)
+
+# ---------------------------------------------------------------- rss, start
+IMAGES = {"full": ("image", ["--no-default-preferences"]), "small": ("small", [])}
+def launch(label, image, expression):
+    name, env, opts = CONFIGS[label]; d = f"{VMS}/{name}"; directory, more = IMAGES[image]
+    e = dict(os.environ, LD_LIBRARY_PATH=d, SQUEAK_PLUGINS=d, **dict(x.split("=") for x in env.split()))
+    return subprocess.Popen([f"{d}/pharo", "--headless"] + opts.split() + [f"{W}/{directory}/Pharo.image"] + more + ["eval", expression], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=e)
+def rss(prefix="", labels=("t0", "th", "p1"), times=3):
+    """What the process holds two seconds after its launch: having only started, and having made a full collection first."""
+    with open(f"{OUT}/rss.tsv", "a") as f:
+        for image in IMAGES:
+            if not os.path.exists(f"{W}/{IMAGES[image][0]}/Pharo.image"): continue
+            for state, expression in (("start", "(Delay forSeconds: 4) wait. 1"), ("collected", "Smalltalk garbageCollect. (Delay forSeconds: 4) wait. 1")):
+                for k in range(times):
+                    for l in have(labels):
+                        p = launch(l, image, expression); time.sleep(float(os.environ.get("SURVEY_RSS_WAIT", "2.5"))); seen = {}
+                        try:
+                            for line in open(f"/proc/{p.pid}/smaps_rollup"):
+                                w = line.split()
+                                if len(w) >= 2 and w[0].rstrip(":") in ("Rss", "Anonymous", "AnonHugePages", "Pss"): seen[w[0].rstrip(":")] = w[1]
+                        except OSError as err: seen["error"] = repr(err)
+                        try: p.wait(timeout=60)
+                        except subprocess.TimeoutExpired: p.kill()
+                        f.write(f"{prefix}\t{image}\t{state}\t{l}\t{k}\t" + "\t".join(f"{key}={seen[key]}" for key in sorted(seen)) + "\n"); f.flush()
+    print(prefix, "rss", f"{time.time()-T:.0f}s", flush=True)
+def start(prefix="", labels=("aa", "t0", "th", "ta", "p1"), rounds=40):
+    random.seed(SEED + 7); labels = have(labels)
+    with open(f"{OUT}/start.tsv", "a") as f:
+        for image in IMAGES:
+            if not os.path.exists(f"{W}/{IMAGES[image][0]}/Pharo.image"): continue
+            for r in range(rounds):
+                for l in random.sample(labels, len(labels)):
+                    t0 = time.perf_counter(); p = launch(l, image, "1"); o = p.communicate(timeout=120)[0]
+                    f.write(f"{prefix}\t{image}\t{l}\t{r}\t{time.perf_counter()-t0:.4f}\t{o.decode(errors='replace').strip()[:20]}\n")
+    print(prefix, "start", f"{time.time()-T:.0f}s", flush=True)
+
+# ---------------------------------------------------------------- modes
+THP = "/sys/kernel/mm/transparent_hugepage/enabled"
+def modes():
+    """The system's setting decides whether memory gets huge pages without being asked (always), when asked (madvise) or never."""
+    was = re.search(r"\[(\w+)\]", open(THP).read())[1]
+    for mode in ("never", "always", "madvise"):
+        if f"[{mode}]" not in sh(f"echo {mode} | {SUDO}tee {THP} > /dev/null; cat {THP}", show=200): print("cannot set", mode, flush=True); continue
+        ab(prefix=mode, labels=("aa", "t0", "th"), rounds=5); rss(prefix=mode, labels=("t0", "th"), times=2); start(prefix=mode, labels=("t0", "th"), rounds=20)
+    sh(f"echo {was} | {SUDO}tee {THP} > /dev/null; cat {THP}", show=200)
 
 # ---------------------------------------------------------------- counts
 # (name for perf, raw spelling to fall back on).  Every group also counts cycles and instructions.
@@ -147,17 +232,19 @@ def counts(perf):
             open(f"{OUT}/c/builtin-{t}-{m.split()[-1].strip('-')}.txt", "w").write(sh(f"{perf} stat --all-user {m} -- " + vm("up", f"st --quit {W}/bench/task.st {t} 2000") + " 2>&1", 300, 0))
     for g, group in enumerate(groups):
         spec = ",".join(["cycles:u", "instructions:u"] + [u for _, u in group])
-        for t in ["none"] + TASKS:
+        for t in ["none"] + TASKS + (MORE if g < 2 or vendor == "arm" and g < 3 else []):
             sh(f"{perf} stat -x '|' -o {OUT}/c/g{g}-{t}.tsv -e '{spec}' -- " + vm("up", f"st --quit {W}/bench/task.st {t} 2500") + f" > {OUT}/c/g{g}-{t}.out 2>&1", 300, 0)
         print("counts group", g, f"{time.time()-T:.0f}s", flush=True)
-    # the page walks with and without huge pages (the configurations of the timed part)
-    walks = [u for n, u in events if "WALK" in n or n in ("dtlb_walk", "itlb_walk", "l1d_tlb_refill", "l2d_tlb_refill")][:6]
-    for label in ("h0", "h1", "c1", "c3"):
+    # what each trial is about, with the trial off and on: returns mispredicted, the divider, page walks, stalls on memory
+    wanted = ("BR_MISP_RETIRED.RET", "BR_MISP_RETIRED.ALL_BRANCHES", "ARITH.DIV_ACTIVE", "DTLB_LOAD_MISSES.WALK_ACTIVE", "ITLB_MISSES.WALK_ACTIVE",
+              "CYCLE_ACTIVITY.STALLS_L2_MISS", "br_mis_pred_retired", "stall_backend", "stall_frontend", "dtlb_walk")
+    chosen = [u for n, u in events if n in wanted][:6]
+    for label in ("t0", "th", "tp", "td", "tf"):
         name, env, opts = CONFIGS[label]
         if not os.path.exists(f"{VMS}/{name}/pharo"): continue
-        for t in ["none"] + TASKS:
-            sh(f"{perf} stat -x '|' -o {OUT}/c/walks-{label}-{t}.tsv -e '{','.join(['cycles:u', 'instructions:u'] + walks)}' -- " + vm(name, f"st --quit {W}/bench/task.st {t} 2500", opts, env) + f" > {OUT}/c/walks-{label}-{t}.out 2>&1", 300, 0)
-        print("walks", label, f"{time.time()-T:.0f}s", flush=True)
+        for t in ["none", "allocation", "integers", "collection", "compiler", "symbols"] + MORE:
+            sh(f"{perf} stat -x '|' -o {OUT}/c/trial-{label}-{t}.tsv -e '{','.join(['cycles:u', 'instructions:u'] + chosen)}' -- " + vm(name, f"st --quit {W}/bench/task.st {t} 2500", opts, env) + f" > {OUT}/c/trial-{label}-{t}.out 2>&1", 300, 0)
+        print("trial counts", label, f"{time.time()-T:.0f}s", flush=True)
     # the counts that need no processor counter, once
     for t in ["none"] + TASKS:
         sh(f"{perf} stat -x '|' -o {OUT}/c/sw-{t}.tsv -e task-clock,page-faults,minor-faults,major-faults,context-switches,cpu-migrations,cycles:u,instructions:u,cycles:k,instructions:k -- " + vm("up", f"st --quit {W}/bench/task.st {t} 2500") + f" > {OUT}/c/sw-{t}.out 2>&1", 300, 0)
@@ -175,7 +262,7 @@ def record(perf):
     sh(f"nm -n --defined-only {lib} | gzip > {OUT}/r/symbols.txt.gz", show=0)
     import bisect
     for what, event, period in (("cycles", "cycles:u", 100003), ("brmiss", "branch-misses:u", 2003)):
-        for t in TASKS:
+        for t in TASKS + MORE:
             data = f"/tmp/perf-{what}-{t}.data"; mapfile = f"{OUT}/r/{t}.map"
             sh(f"{perf} record -q -e {event} -c {period} -o {data} -- " + vm("up", f"st --quit {W}/bench/task.st {t} 2500 {mapfile}") + f" > {OUT}/r/{what}-{t}.out 2>&1", 300, 0)
             script = sh(f"{perf} script -i {data} -F ip,dso 2>&1", 600, 0)
@@ -183,8 +270,9 @@ def record(perf):
             if os.path.exists(mapfile):
                 for line in open(mapfile, errors="replace"):
                     p = line.split(None, 2)
-                    if p[0] == "at" and len(p) == 3: jit.append((int(p[1].replace("16r", ""), 16), p[2].strip()))
-                    elif p[0] == "map":
+                    if len(p) < 3: continue                      # a name that holds a line end
+                    if p[0] == "at" and p[1].startswith("16r"): jit.append((int(p[1][3:], 16), p[2].strip()))
+                    elif p[0] == "map" and "-" in p[1]:
                         f = line.split()
                         lo, hi = (int(x, 16) for x in f[1].split("-"))
                         if f[2] == "rwxp": zone = (lo, hi)
@@ -213,12 +301,65 @@ def record(perf):
             print("record", what, t, total, "samples", by_symbol.most_common(3), f"{time.time()-T:.0f}s", flush=True)
     sh(f"for z in {OUT}/r/*.zone; do xz -T0 -f $z; done; gzip -f {OUT}/r/*.map; cp {lib} {OUT}/r/ && xz -T0 -f {OUT}/r/libPharoVMCore.so; du -sh {OUT}/r", show=300)
 
+# ---------------------------------------------------------------- guest
+GUEST_EVENTS = ("TOPDOWN.SLOTS_P", "TOPDOWN.BACKEND_BOUND_SLOTS", "TOPDOWN.BAD_SPEC_SLOTS", "TOPDOWN.BR_MISPREDICT_SLOTS", "TOPDOWN.MEMORY_BOUND_SLOTS", "IDQ_BUBBLES.CORE",
+    "UOPS_RETIRED.SLOTS", "IDQ_BUBBLES.CYCLES_0_UOPS_DELIV.CORE", "BR_MISP_RETIRED.ALL_BRANCHES", "BR_MISP_RETIRED.RET", "BR_MISP_RETIRED.INDIRECT", "BR_MISP_RETIRED.COND_TAKEN",
+    "BR_MISP_RETIRED.COND_NTAKEN", "BR_INST_RETIRED.ALL_BRANCHES", "BR_INST_RETIRED.NEAR_CALL", "BR_INST_RETIRED.INDIRECT", "BR_INST_RETIRED.NEAR_TAKEN", "DTLB_LOAD_MISSES.WALK_ACTIVE",
+    "DTLB_STORE_MISSES.WALK_ACTIVE", "ITLB_MISSES.WALK_ACTIVE", "CYCLE_ACTIVITY.STALLS_L1D_MISS", "CYCLE_ACTIVITY.STALLS_L2_MISS", "MEM_LOAD_RETIRED.L1_MISS", "MEM_LOAD_RETIRED.L2_MISS",
+    "ARITH.DIV_ACTIVE", "IDQ.DSB_UOPS", "IDQ.MITE_UOPS", "DSB2MITE_SWITCHES.PENALTY_CYCLES", "INT_MISC.CLEAR_RESTEER_CYCLES", "ICACHE_DATA.STALLS", "MACHINE_CLEARS.COUNT",
+    "LD_BLOCKS.STORE_FORWARD", "MEM_INST_RETIRED.ALL_LOADS", "MEM_INST_RETIRED.ALL_STORES", "ICACHE_TAG.STALLS", "BACLEARS.ANY",
+    "stall_frontend", "stall_backend", "stall_slot", "stall_slot_frontend", "stall_slot_backend", "op_retired", "op_spec", "br_retired", "br_mis_pred_retired", "l1d_cache_refill",
+    "l2d_cache_refill", "l1i_cache_refill", "l1d_tlb_refill", "l1i_tlb_refill", "dtlb_walk", "itlb_walk", "ll_cache_miss_rd", "mem_access", "br_indirect_spec", "br_immed_spec")
+def guest_build():
+    """Linux inside Pharo, built as the project's own workflow builds it: clang and libLLVM of its versions.lock, then build.sh."""
+    d = f"{W}/lp"
+    sh(f"[ -d {d} ] || git clone -q https://github.com/linux-pharo/linux-pharo.git {d}; cd {d} && git log --oneline -1 && cat versions.lock")
+    sh(f"cd {d} && . ./versions.lock && . /etc/os-release && {SUDO}install -d /etc/apt/keyrings && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | {SUDO}tee /etc/apt/keyrings/apt.llvm.org.asc > /dev/null"
+       f" && echo \"deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$CLANG_VERSION main\" | {SUDO}tee /etc/apt/sources.list.d/llvm.list > /dev/null"
+       f" && {SUDO}apt-get update -qq; {SUDO}env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends clang-$CLANG_VERSION lld-$CLANG_VERSION llvm-$CLANG_VERSION libllvm$CLANG_VERSION make gcc flex bison bc unzip python3 2>&1 | tail -2", 1200)
+    for step in ("fetch", "build", "boot"):
+        sh(f"cd {d} && ./build.sh {step} > {OUT}/guest-{step}.log 2>&1; echo ended with $?; tail -3 {OUT}/guest-{step}.log", 2400)
+    # a text of the size the project's own measurements grep through, made of the boot log
+    sh(f"cd {d}/work && python3 -c \"t=open('boot.log','rb').read(); n=267008; open('bench.txt','wb').write((t*(n//len(t)+1))[:n])\" && {{ cat user/initramfs.list; echo \"file /bench {d}/work/bench.txt 0644 0 0\"; }} > bench.list"
+       f" && user/gen_init_cpio bench.list > bench.cpio; ls -l bench.cpio; grep -c clocksource bench.txt")
+    sh(f"mkdir -p {W}/guest-run && cp {d}/work/llvm2pharo/build/image/Pharo.image {d}/work/llvm2pharo/build/image/Pharo.changes {W}/guest-run/ && ln -sf {d}/work/llvm2pharo/build/image/*.sources {W}/guest-run/; ls -l {W}/guest-run")
+    return os.path.exists(f"{d}/work/bench.cpio") and os.path.getsize(f"{d}/work/bench.cpio") > 100000 and os.path.exists(f"{W}/guest-run/Pharo.image")
+def guest_command(task, seconds):
+    d = f"{W}/lp"; w = f"{d}/work"
+    code = sh(f"grep -o 'CODE_SIZE:-[0-9a-z]*' {d}/tools/boot/boot.sh | head -1 | cut -d- -f2", show=0).strip()
+    llvm = sh("ls /usr/lib/llvm-*/lib/libLLVM.so.*.* 2>/dev/null | sort -V | tail -1", show=0).strip()
+    env = (f"LLVM2PHARO_ROOT={w}/llvm2pharo LINUX_PHARO_SRC={d}/src LINUX_PHARO_BITCODE={w}/build/vmlinux.bc LINUX_PHARO_SECTIONS={w}/build/arch/pharo/kernel/vmlinux.sections"
+           f" LINUX_PHARO_INITRD={w}/bench.cpio LLVM2PHARO_LIBLLVM={llvm} LP_TASK={task} LP_SECONDS={seconds}")
+    return f"env {env} {w}/vm/pharo {'--codeSize=' + code if code else ''} --headless {W}/guest-run/Pharo.image --no-default-preferences st {w}/llvm2pharo/scripts/load.st {W}/bench/guest.st"
+def guest(perf):
+    if not guest_build(): print("guest: not built", flush=True); return
+    vendor = "arm" if ARCH == "aarch64" else "intel"
+    events = [(n, u) for n, u in usable(perf, [e for e in (ARM if vendor == "arm" else INTEL) if e[0] in GUEST_EVENTS])]
+    per = 6 if vendor == "intel" else 4; groups = [events[i:i + per] for i in range(0, len(events), per)]
+    for task in ("loop", "grep"):
+        # once without counters: how long until the task repeats
+        p = subprocess.Popen(["bash", "-c", f"cd {W}/guest-run && " + guest_command(task, 4)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        t0 = time.time(); ready = None; lines = []
+        for line in p.stdout:
+            lines.append(line)
+            if line.startswith("READY"): ready = time.time() - t0
+        p.wait(); open(f"{OUT}/c/guest-{task}-plain.out", "w").write("".join(lines))
+        print("guest", task, "ready after", ready, [l.strip() for l in lines if l.startswith(("STEP", "TRANSLATE", "ERROR", "NO "))][:12], flush=True)
+        if ready is None: continue
+        delay = int(1000 * (ready * 1.15 + 3)); window = 8000; seconds = int(ready * 0.3 + 3 + window / 1000 + 6)
+        for g, group in enumerate(groups):
+            spec = ",".join(["cycles:u", "instructions:u"] + [u for _, u in group])
+            sh(f"cd {W}/guest-run && {perf} stat -x '|' -D {delay} --timeout {window} -o {OUT}/c/guest-{task}-g{g}.tsv -e '{spec}' -- " + guest_command(task, seconds) + f" > {OUT}/c/guest-{task}-g{g}.out 2>&1", 900, 0)
+        print("guest counts", task, len(groups), "groups", f"{time.time()-T:.0f}s", flush=True)
+
 if __name__ == "__main__":
     perf, pmu = probe() if "probe" in PARTS else (find_perf(), False)
     if os.environ.get("SURVEY_ONLY_WITH_COUNTERS") and not pmu: print("no counters here: nothing more to do"); sys.exit(0)
     fetch()
-    for part, run in (("counts", lambda: counts(perf)), ("record", lambda: record(perf)), ("ab", ab)):
-        if part in PARTS and (part == "ab" or pmu):
+    for part, run in (("prices", prices), ("far", far), ("counts", lambda: counts(perf)), ("record", lambda: record(perf)), ("ab", ab), ("rss", rss), ("start", start), ("modes", modes), ("guest", lambda: guest(perf))):
+        if part == "modes" and not os.environ.get("SURVEY_MODES"): continue
+        if part == "guest" and not os.environ.get("SURVEY_GUEST"): continue
+        if part in PARTS and (part not in ("counts", "record", "guest") or pmu):
             try: run()
             except Exception as e: print(part, "failed:", repr(e), flush=True)
     print("done", f"{time.time()-T:.0f}s", flush=True)

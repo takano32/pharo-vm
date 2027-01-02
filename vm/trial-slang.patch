@@ -1,0 +1,429 @@
+diff --git a/include/pharovm/common/sq.h b/include/pharovm/common/sq.h
+index fc09e2c87..cf2ff56af 100644
+--- a/include/pharovm/common/sq.h
++++ b/include/pharovm/common/sq.h
+@@ -148,6 +148,26 @@ sqInt sqGetFilenameFromString(char * aCharBuffer, char * aFilenameString, sqInt
+ 
+ #include "sqPlatformSpecific.h"
+ 
++/* A trial: the garbage collector asks the cache for the headers of the objects it will look at a few slots on.
++ * LP_PREFETCH=<slots ahead> switches it on (a measuring aid, so that one binary can be timed with and without). */
++static inline sqInt
++lpPrefetchDistance(void)
++{
++	static sqInt distance = -1;
++	if (distance < 0) {
++		const char *setting = getenv("LP_PREFETCH");
++		distance = setting ? atoi(setting) : 0;
++	}
++	return distance;
++}
++#if defined(__GNUC__)
++static inline void lpPrefetchOop(sqInt oop) { if (!(oop & 7)) __builtin_prefetch((void *)oop); }
++static inline void lpPrefetchOopToWrite(sqInt oop) { if (!(oop & 7)) __builtin_prefetch((void *)oop, 1); }
++#else
++# define lpPrefetchOop(oop) ((void)0)
++# define lpPrefetchOopToWrite(oop) ((void)0)
++#endif
++
+ /* Interpreter entry points. */
+ 
+ sqInt checkedByteAt(sqInt byteAddress);
+diff --git a/smalltalksrc/VMMaker/CogX64Compiler.class.st b/smalltalksrc/VMMaker/CogX64Compiler.class.st
+index cd9d91204..17bfb20c8 100644
+--- a/smalltalksrc/VMMaker/CogX64Compiler.class.st
++++ b/smalltalksrc/VMMaker/CogX64Compiler.class.st
+@@ -19,6 +19,7 @@ Class {
+ 		'CMPXCHGAwR',
+ 		'CMPXCHGMwrR',
+ 		'CPUID',
++		'DIV32R',
+ 		'IDIVR',
+ 		'IMULRR',
+ 		'LFENCE',
+@@ -176,7 +177,7 @@ CogX64Compiler class >> initialize [
+ 
+ 	"Specific instructions"
+ 	self
+-		initializeSpecificOpcodes: #(CDQ IDIVR IMULRR CPUID LFENCE MFENCE SFENCE LOCK CMPXCHGAwR CMPXCHGMwrR XCHGAwR XCHGMwrR XCHGRR CLD REP MOVSB MOVSQ)
++		initializeSpecificOpcodes: #(CDQ IDIVR IMULRR CPUID LFENCE MFENCE SFENCE LOCK CMPXCHGAwR CMPXCHGMwrR XCHGAwR XCHGMwrR XCHGRR CLD REP MOVSB MOVSQ DIV32R)
+ 		in: thisContext method
+ ]
+ 
+@@ -465,6 +466,7 @@ CogX64Compiler >> computeMaximumSize [
+ 		"Specific Control/Data Movement"
+ 		[CDQ]					-> [^2].
+ 		[IDIVR]					-> [^3].
++		[DIV32R]				-> [^3].
+ 		[IMULRR]				-> [^4].
+ 		[CPUID]					-> [^2].
+ 		[CMPXCHGAwR]			-> [^8].
+@@ -1505,6 +1507,20 @@ CogX64Compiler >> concretizeFsubSRvRvRv [
+ 	^ machineCodeSize := instructionOffset + 5
+ ]
+ 
++{ #category : 'generate machine code' }
++CogX64Compiler >> concretizeDIV32R [
++	"Unsigned divide of EDX:EAX by a 32-bit register: DIV r/m32.
++	 Will get inlined into concretizeAt: switch."
++	<inline: true>
++	| regDivisor |
++	regDivisor := operands at: 0.
++	machineCode
++		at: 0 put: 16r40 + (regDivisor >> 3);
++		at: 1 put: 16rF7;
++		at: 2 put: (self mod: ModReg RM: regDivisor RO: 6).
++	^machineCodeSize := 3
++]
++
+ { #category : 'generate machine code' }
+ CogX64Compiler >> concretizeIDIVR [
+ 	"Will get inlined into concretizeAt: switch."
+@@ -3581,6 +3597,7 @@ CogX64Compiler >> dispatchConcretizeProcessorSpecific [
+ 		"Specific Control/Data Movement"
+ 		[CDQ]					-> [^self concretizeCDQ].
+ 		[IDIVR]					-> [^self concretizeIDIVR].
++		[DIV32R]				-> [^self concretizeDIV32R].
+ 		[IMULRR]				-> [^self concretizeMulRR].
+ "		[CPUID]					-> [^self concretizeCPUID].
+ 		[CMPXCHGAwR]			-> [^self concretizeCMPXCHGAwR].
+@@ -3638,7 +3655,9 @@ CogX64Compiler >> genCPUID [
+ 
+ { #category : 'abstract instructions' }
+ CogX64Compiler >> genDivR: abstractRegDivisor R: abstractRegDividend Quo: abstractRegQuotient Rem: abstractRegRemainder [
+-	| rDividend rDivisor rQuotient rRemainder saveRestoreEAX saveRestoreEDX saveRestoreExchanged |
++	| rDividend rDivisor rQuotient rRemainder saveRestoreEAX saveRestoreEDX saveRestoreExchanged rDivisorNow jumpWide jumpDone |
++	<var: #jumpWide type: #'AbstractInstruction *'>
++	<var: #jumpDone type: #'AbstractInstruction *'>
+ 	self assert: abstractRegDividend ~= abstractRegDivisor.
+ 	self assert: abstractRegQuotient ~= abstractRegRemainder.
+ 	rDividend := abstractRegDividend.
+@@ -3677,9 +3696,26 @@ CogX64Compiler >> genDivR: abstractRegDivisor R: abstractRegDividend Quo: abstra
+ 						[cogit PushR: (saveRestoreExchanged := rDividend)].
+ 					cogit gen: XCHGRR operand: rDivisor operand: rDividend]
+ 			ifFalse: [cogit MoveR: rDividend R: RAX]].
+-	"CDQ sign-extends RAX into RDX as required for IDIV"
+-	cogit gen: CDQ.
+-	cogit gen: IDIVR operand: (rDivisor = RAX ifTrue: [rDividend] ifFalse: [rDivisor]).
++	rDivisorNow := rDivisor = RAX ifTrue: [rDividend] ifFalse: [rDivisor].
++	(cogit trialIsOn: 'LP_DIV32')
++		ifTrue:
++			["When dividend and divisor both fit in 32 bits unsigned, a 32-bit unsigned divide answers the same
++			  quotient and remainder. On Intel's processors before Ice Lake the 64-bit divide is several times slower.
++			  RDX is free here: CDQ would overwrite it."
++			 cogit MoveR: RAX R: RDX.
++			 cogit OrR: rDivisorNow R: RDX.
++			 cogit LogicalShiftRightCq: 32 R: RDX.
++			 jumpWide := cogit JumpNonZero: 0.
++			 cogit gen: DIV32R operand: rDivisorNow.
++			 jumpDone := cogit Jump: 0.
++			 "CDQ sign-extends RAX into RDX as required for IDIV"
++			 jumpWide jmpTarget: (cogit gen: CDQ).
++			 cogit gen: IDIVR operand: rDivisorNow.
++			 jumpDone jmpTarget: cogit Label]
++		ifFalse:
++			["CDQ sign-extends RAX into RDX as required for IDIV"
++			 cogit gen: CDQ.
++			 cogit gen: IDIVR operand: rDivisorNow].
+ 	"Must not overwrite result while juggling"
+ 	(rQuotient = RDX and: [rRemainder = RAX])
+ 		ifTrue: [cogit gen: XCHGRR operand: rQuotient operand: rRemainder]
+diff --git a/smalltalksrc/VMMaker/Cogit.class.st b/smalltalksrc/VMMaker/Cogit.class.st
+index fca60e87b..c24a9c160 100644
+--- a/smalltalksrc/VMMaker/Cogit.class.st
++++ b/smalltalksrc/VMMaker/Cogit.class.st
+@@ -192,6 +192,8 @@ Class {
+ 		'ceCallCogCodePopReceiverAndClassRegs',
+ 		'cePrimReturnEnterCogCode',
+ 		'cePrimReturnEnterCogCodeProfiling',
++		'ceCallPrimReturnEnterCogCode',
++		'ceCallPrimReturnEnterCogCodeProfiling',
+ 		'ceNonLocalReturnTrampoline',
+ 		'ceFetchContextInstVarTrampoline',
+ 		'ceStoreContextInstVarTrampoline',
+@@ -6544,6 +6546,15 @@ Cogit >> genConditionalBranch: opcode operand: operandOne [
+ 	^self previousInstruction noteFollowingConditionalBranch: (self gen: opcode operand: operandOne)
+ ]
+ 
++{ #category : 'initialization' }
++Cogit >> trialIsOn: aName [
++	"A measuring aid: answer whether the environment variable aName is set. Each trial of the JIT is switched on
++	 by one, so that one binary can be timed with and without it."
++	<inline: false>
++	<var: #aName type: #'char *'>
++	^self cCode: '(getenv(aName) != 0)' inSmalltalk: [false]
++]
++
+ { #category : 'initialization' }
+ Cogit >> genEnilopmartFor: regArg1 and: regArg2OrNone and: regArg3OrNone forCall: forCall called: trampolineName [
+ 	"An enilopmart (the reverse of a trampoline) is a piece of code that makes
+@@ -7396,15 +7407,19 @@ Cogit >> generateEnilopmarts [
+ 					forCall: true
+ 					called: 'ceCallCogCodePopReceiverAndClassRegs'].
+ 	
++	"Each of the two begins with a load and a call of primitiveFunctionPointer (two instructions); the code a
++	 primitive returns to comes right after that call. See compileInterpreterPrimitiveMayCallBack:flags:."
+ 	self genPrimReturnEnterCogCodeEnilopmart: false.
+-	cePrimReturnEnterCogCode := methodZoneBase.
+-	self outputInstructionsForGeneratedRuntimeAt: cePrimReturnEnterCogCode.
+-	self recordGeneratedRunTime: 'cePrimReturnEnterCogCode' address: cePrimReturnEnterCogCode.
++	ceCallPrimReturnEnterCogCode := methodZoneBase.
++	self outputInstructionsForGeneratedRuntimeAt: ceCallPrimReturnEnterCogCode.
++	cePrimReturnEnterCogCode := (self abstractInstructionAt: 2) address.
++	self recordGeneratedRunTime: 'cePrimReturnEnterCogCode' address: ceCallPrimReturnEnterCogCode.
+ 	
+ 	self genPrimReturnEnterCogCodeEnilopmart: true.
+-	cePrimReturnEnterCogCodeProfiling := methodZoneBase.
+-	self outputInstructionsForGeneratedRuntimeAt: cePrimReturnEnterCogCodeProfiling.
+-	self recordGeneratedRunTime: 'cePrimReturnEnterCogCodeProfiling' address: cePrimReturnEnterCogCodeProfiling
++	ceCallPrimReturnEnterCogCodeProfiling := methodZoneBase.
++	self outputInstructionsForGeneratedRuntimeAt: ceCallPrimReturnEnterCogCodeProfiling.
++	cePrimReturnEnterCogCodeProfiling := (self abstractInstructionAt: 2) address.
++	self recordGeneratedRunTime: 'cePrimReturnEnterCogCodeProfiling' address: ceCallPrimReturnEnterCogCodeProfiling
+ ]
+ 
+ { #category : 'generate machine code' }
+diff --git a/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st b/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st
+index 2975cdff1..d30592438 100644
+--- a/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st
++++ b/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st
+@@ -583,6 +583,14 @@ SimpleStackBasedCogit >> compileInterpreterPrimitive: primitiveRoutine flags: fl
+ 	^0
+ ]
+ 
++{ #category : 'primitive generators - call' }
++SimpleStackBasedCogit >> callsPrimitivesThroughFixedCode [
++	"A measuring aid: with LP_PRIM_CALLS set, a primitive that may call back is reached through a call in fixed
++	 code (see genPrimReturnEnterCogCodeEnilopmart:) instead of a jump with a pushed return address."
++	<inline: false>
++	^self trialIsOn: 'LP_PRIM_CALLS'
++]
++
+ { #category : 'primitive generators - call' }
+ SimpleStackBasedCogit >> compileInterpreterPrimitiveMayCallBack: primitiveRoutine flags: flags [
+ 	"Compile a call to an interpreter primitive.  Call the C routine with the
+@@ -651,13 +659,20 @@ SimpleStackBasedCogit >> compileInterpreterPrimitiveMayCallBack: primitiveRoutin
+ 			"On Spur ceActivateFailingPrimitiveMethod: would like to retry if forwarders
+ 			  are found. So insist on PrimCallNeedsPrimitiveFunction being set too."
+ 			 self assert: (flags anyMask: PrimCallNeedsPrimitiveFunction).
+-			 backEnd
+-				genMarshallNArgs: 0 arg: 0 arg: 0 arg: 0 arg: 0;
+-				genSubstituteReturnAddress:
+-					((flags anyMask: PrimCallCollectsProfileSamples)
+-						ifTrue: [cePrimReturnEnterCogCodeProfiling]
+-						ifFalse: [cePrimReturnEnterCogCode]).
+-			 primInvokeInstruction := self JumpFullRT: primitiveRoutine asInteger.
++			 backEnd genMarshallNArgs: 0 arg: 0 arg: 0 arg: 0 arg: 0.
++			 self callsPrimitivesThroughFixedCode
++				ifTrue:
++					["Go to the fixed code that calls primitiveFunctionPointer, which was set above."
++					 primInvokeInstruction := self JumpFullRT:
++						((flags anyMask: PrimCallCollectsProfileSamples)
++							ifTrue: [ceCallPrimReturnEnterCogCodeProfiling]
++							ifFalse: [ceCallPrimReturnEnterCogCode])]
++				ifFalse:
++					[backEnd genSubstituteReturnAddress:
++						((flags anyMask: PrimCallCollectsProfileSamples)
++							ifTrue: [cePrimReturnEnterCogCodeProfiling]
++							ifFalse: [cePrimReturnEnterCogCode]).
++					 primInvokeInstruction := self JumpFullRT: primitiveRoutine asInteger].
+ 			
+ 
+ 	(flags anyMask: PrimCallCollectsProfileSamples) ifTrue:
+@@ -1750,6 +1765,11 @@ SimpleStackBasedCogit >> genPrimReturnEnterCogCodeEnilopmart: profiling [
+ 	<var: #continuePostSample type: #'AbstractInstruction *'>
+ 	<var: #jmpFail type: #'AbstractInstruction *'>
+ 	self zeroOpcodeIndex.
++	"Fixed code that calls the primitive: its return address is the instruction after the call, which is where a
++	 primitive that may call back has always returned to. With a real call the processor's return-address stack
++	 predicts the primitive's return, and then the return to the sender, which a pushed address and a jump do not."
++	self MoveAw: coInterpreter primitiveFunctionPointerAddress R: TempReg.
++	self CallR: TempReg.
+ 	backEnd hasVarBaseRegister ifTrue:
+ 		[self MoveCq: self varBaseAddress R: VarBaseReg]. "Must happen sometime"
+ 
+@@ -3150,9 +3170,12 @@ SimpleStackBasedCogit >> rewritePrimInvocationIn: cogMethod to: primFunctionPoin
+ 			ifTrue: [ 
+ 				address := cogMethod asUnsignedInteger
+ 				           + (externalPrimJumpOffsets at: cogMethod cmNumArgs).
+-				extent := backEnd
+-					          rewriteJumpFullAt: address
+-					          target: primFunctionPointer asUnsignedInteger ]
++				"The jump to the fixed code that calls primitiveFunctionPointer stays as it is."
++				extent := self callsPrimitivesThroughFixedCode
++					          ifTrue: [0]
++					          ifFalse: [backEnd
++							          rewriteJumpFullAt: address
++							          target: primFunctionPointer asUnsignedInteger] ]
+ 			ifFalse: [ 
+ 				address := cogMethod asUnsignedInteger
+ 				           + (externalPrimCallOffsets at: cogMethod cmNumArgs).
+diff --git a/smalltalksrc/VMMaker/SpurGenerationScavenger.class.st b/smalltalksrc/VMMaker/SpurGenerationScavenger.class.st
+index ea9b083b9..105fc264b 100644
+--- a/smalltalksrc/VMMaker/SpurGenerationScavenger.class.st
++++ b/smalltalksrc/VMMaker/SpurGenerationScavenger.class.st
+@@ -935,8 +935,10 @@ SpurGenerationScavenger >> processWeakSurvivor: weakObj [
+ 	 are, the coInterpreter should be informed via fireFinalization:.
+ 	 Answer if the weakObj has any young referents."
+ 
+-	| weakObjShouldMourn hasYoungReferents numStrongSlots |
++	| weakObjShouldMourn hasYoungReferents numStrongSlots numSlots ahead |
+ 	weakObjShouldMourn := hasYoungReferents := false.
++	numSlots := manager numSlotsOf: weakObj.
++	ahead := self cCode: [self lpPrefetchDistance] inSmalltalk: [0].
+ 	"N.B. generateToByDoLimitExpression:negative:on: guards against (unsigned)0 - 1 going +ve"
+ 	numStrongSlots := manager numFixedSlotsOf: weakObj.
+ 	0 to: numStrongSlots - 1 do: [ :i | 
+@@ -945,8 +947,11 @@ SpurGenerationScavenger >> processWeakSurvivor: weakObj [
+ 		((manager isNonImmediate: referent) and: [ 
+ 			 manager getMemoryMap isYoungObject: referent ]) ifTrue: [ 
+ 			hasYoungReferents := true ] ].
+-	numStrongSlots to: (manager numSlotsOf: weakObj) - 1 do: [ :i | 
++	numStrongSlots to: numSlots - 1 do: [ :i | 
+ 		| referent |
++		"The header of every referent is read below: ask for the one a few slots on."
++		(ahead > 0 and: [i + ahead < numSlots]) ifTrue:
++			[self cCode: [self lpPrefetchOop: (manager fetchPointer: i + ahead ofObject: weakObj)] inSmalltalk: []].
+ 		referent := manager fetchPointer: i ofObject: weakObj.
+ 		"Referent could be forwarded due to scavenging or a become:, don't assume."
+ 		(manager isNonImmediate: referent) ifTrue: [ 
+@@ -1144,7 +1149,7 @@ SpurGenerationScavenger >> scavengeReferentsOf: referrer additionalTestingBlock:
+ 
+ 	<inline:#always>
+ 
+-	| fmt foundNewReferentOrIsWeakling numSlots |
++	| fmt foundNewReferentOrIsWeakling numSlots ahead |
+ 
+ 	self simulationOnly: [ 
+ 		"forwarding objects should be followed by callers,
+@@ -1162,8 +1167,18 @@ SpurGenerationScavenger >> scavengeReferentsOf: referrer additionalTestingBlock:
+ 
+ 	foundNewReferentOrIsWeakling := manager isWeakFormat: fmt.
+ 
++	"The header of every referent is read below (isForwarded:). The referents of a large old object lie all over
++	 the heap, so each of those reads misses the cache, one after the other: ask for the header of the referent
++	 a few slots on, and for all of them at once in an object that is shorter than that."
++	ahead := self cCode: [self lpPrefetchDistance] inSmalltalk: [0].
++	(ahead > 0 and: [numSlots > 1 and: [numSlots <= ahead]]) ifTrue:
++		[0 to: numSlots - 1 do:
++			[:j| self cCode: [self lpPrefetchOop: (manager fetchPointer: j ofMaybeForwardedObject: referrer)] inSmalltalk: []]].
++
+ 	0 to: numSlots - 1 do:
+ 		[:i| | referent newLocation |
++		(ahead > 0 and: [i + ahead < numSlots]) ifTrue:
++			[self cCode: [self lpPrefetchOop: (manager fetchPointer: i + ahead ofMaybeForwardedObject: referrer)] inSmalltalk: []].
+ 		referent := manager fetchPointer: i ofMaybeForwardedObject: referrer.
+ 		(manager isNonImmediate: referent) ifTrue:
+ 			["a forwarding pointer could be because of become: or scavenging."
+diff --git a/smalltalksrc/VMMaker/SpurMemoryManager.class.st b/smalltalksrc/VMMaker/SpurMemoryManager.class.st
+index 238531165..450999462 100644
+--- a/smalltalksrc/VMMaker/SpurMemoryManager.class.st
++++ b/smalltalksrc/VMMaker/SpurMemoryManager.class.st
+@@ -9257,9 +9257,12 @@ SpurMemoryManager >> markLoopFrom: objOop [
+ 	 markLoopFrom: objOop while: aBlock"
+ 
+ 	<inline: true>
+-	| objToScan field index numStrongSlots scanLargeObject |
++	| objToScan field index numStrongSlots scanLargeObject ahead |
+ 	"Now scan the object, and any remaining objects on the mark stack."
+ 	objToScan := objOop.
++	"The header of every field's object is read and, if it is not marked yet, written. Those objects lie all over
++	 the heap: ask for their headers before looking at the first of them."
++	ahead := self cCode: [self lpPrefetchDistance] inSmalltalk: [0].
+ 	"To avoid overflowing the mark stack when we encounter large objects, we
+ 	 push the obj, then its numStrongSlots, and then index the object from the stack."
+ 	[
+@@ -9286,6 +9289,8 @@ SpurMemoryManager >> markLoopFrom: objOop [
+ 					self markAndTraceClassOf: objToScan ].
+ 			[ index > 0 ] whileTrue: [
+ 				index := index - 1.
++				(ahead > 0 and: [index >= ahead]) ifTrue:
++					[self cCode: [self lpPrefetchOopToWrite: (self fetchPointer: index - ahead ofObject: objToScan)] inSmalltalk: []].
+ 				field := self fetchPointer: index ofObject: objToScan.
+ 				(self isNonImmediate: field) ifTrue: [ 
+ 					(self isForwarded: field) ifTrue: [ "fixFollowedField: is /not/ inlined"
+@@ -9307,6 +9312,9 @@ SpurMemoryManager >> markLoopFrom: objOop [
+ 		ifFalse: [ "scanning a small object. scan, marking, pushing unmarked referents, then switch to the top of the stack."
+ 			index := numStrongSlots.
+ 			self markAndTraceClassOf: objToScan.
++			(ahead > 0 and: [numStrongSlots > 1]) ifTrue:
++				[0 to: numStrongSlots - 1 do:
++					[:j| self cCode: [self lpPrefetchOopToWrite: (self fetchPointer: j ofObject: objToScan)] inSmalltalk: []]].
+ 			[ index > 0 ] whileTrue: [
+ 				index := index - 1.
+ 				field := self fetchPointer: index ofObject: objToScan.
+diff --git a/src/unix/memoryUnix.c b/src/unix/memoryUnix.c
+index 2451f3301..f3dcf8071 100644
+--- a/src/unix/memoryUnix.c
++++ b/src/unix/memoryUnix.c
+@@ -3,6 +3,7 @@
+ #include <fcntl.h>
+ #include <signal.h>
+ #include <errno.h>
++#include <stdlib.h>
+ 
+ 
+ #define roundDownToPage(v) ((v)&pageMask)
+@@ -122,6 +123,37 @@ static sqInt pageSize = 0;
+ static usqInt pageMask = 0;
+ int mmapErrno = 0;
+ 
++/* Ask the kernel to back a mapping with transparent huge pages. Where the system's setting is "madvise"
++ * (the default of Debian and Ubuntu) anonymous memory gets them only when asked like this.
++ * The object memory is tens of megabytes that the garbage collector walks in no particular order: with
++ * 4 KB pages most of those reads miss the TLB.
++ * LP_HUGE_PAGES is a measuring aid, so that one binary can be timed with and without:
++ * 0 none, 1 the object memory, 2 the JIT's code zone, 3 both (the default). */
++#define HUGE_PAGE_SIZE ((usqInt)2 * 1024 * 1024)
++
++static int
++hugePagesWanted(int what)
++{
++#if defined(MADV_HUGEPAGE)
++	static int wanted = -1;
++	if (wanted < 0) {
++		const char *setting = getenv("LP_HUGE_PAGES");
++		wanted = setting ? atoi(setting) : 3;
++	}
++	return wanted & what;
++#else
++	return 0;
++#endif
++}
++
++static void
++adviseHugePages(void *address, usqInt size, int what)
++{
++#if defined(MADV_HUGEPAGE)
++	if (hugePagesWanted(what) && address && size >= HUGE_PAGE_SIZE)
++		madvise(address, size, MADV_HUGEPAGE);
++#endif
++}
+ 
+ void
+ sqMakeMemoryExecutableFromTo(unsigned long startAddr, unsigned long endAddr)
+@@ -171,11 +203,16 @@ void* allocateJITMemory(usqInt desiredSize, usqInt desiredPosition){
+ 
+ 	logDebug("Trying to allocate JIT memory in %p\n", (void* )desiredBaseAddressAligned);
+ 
++	/* The code zone is smaller than a huge page by default: map whole huge pages, so that it can lie in one. */
++	if (hugePagesWanted(2))
++		alignedSize = (alignedSize + HUGE_PAGE_SIZE - 1) & ~(HUGE_PAGE_SIZE - 1);
++
+ 	void* result = mapAtOrAbove(desiredBaseAddressAligned, alignedSize, prot, MAP_FLAGS | additionalFlags);
+ 	if (MAP_FAILED == result) {
+ 		logErrorFromErrno("Could not allocate JIT memory");
+ 		exit(1);
+ 	}
++	adviseHugePages(result, alignedSize, 2);
+ 
+ 	return result;
+ }
+@@ -227,6 +264,7 @@ sqAllocateMemory(usqInt minHeapSize, usqInt desiredHeapSize, usqInt desiredBaseA
+ 	}
+ #endif
+ 
++	adviseHugePages(heap, heapLimit, 1);
+ 	logDebug("Requested memory size: %zu at: %p, aligned size: %zu at: %p, obtained at: %p" , desiredHeapSize, desiredBaseAddress, heapLimit, desiredBaseAddressAligned, heap);
+ 	return (usqInt) heap;
+ }

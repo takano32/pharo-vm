@@ -1,9 +1,9 @@
-"One of the nine tasks the VM's speed is judged by (the forms of nine-bench.st), run alone for about a given time,
+"One of the tasks of nine.st and more.st, run alone for about a given time,
  so that a profiler or the processor's counters can watch it from outside.
  Arguments: <task> <milliseconds> [file for the map of the JIT's code zone].
  The task 'none' runs nothing: what the set-up alone costs, to be subtracted.
  Prints the time of every repetition, what the VM counted meanwhile, and how much of the heap lies in huge pages."
-| out args task budget mapFile literals bytes counters blocks block times before after started constituents proc |
+| out args task budget mapFile literals bytes counters blocks block times before after started constituents proc text other big numbers dictionary keys |
 out := Stdio stdout.
 args := Smalltalk commandLine arguments.
 proc := (1 to: args size) detect: [ :i | (args at: i) endsWith: 'task.st' ].
@@ -34,8 +34,56 @@ Object compile: 'lpMemoryLoop: bytes
 		sum := sum + (bytes uint32AtOffset: offset) bitAnd: 16rFFFFFFFF.
 		bytes uint32AtOffset: offset put: sum ].
 	^ sum'.
+Object compile: 'lpHash: aString times: n
+	| sum |
+	sum := 0.
+	1 to: n do: [ :i | sum := sum + (aString hash bitAnd: 255) ].
+	^ sum'.
+Object compile: 'lpCompare: a with: b times: n
+	| count |
+	count := 0.
+	1 to: n do: [ :i | a < b ifTrue: [ count := count + 1 ] ].
+	^ count'.
+Object compile: 'lpMultiply: big times: n
+	| last |
+	1 to: n do: [ :i | last := big * 3 ].
+	^ last'.
+Object compile: 'lpCopy: anArray times: n
+	| last |
+	1 to: n do: [ :i | last := anArray copy ].
+	^ last'.
+Object compile: 'lpDivide: n
+	| sum |
+	sum := 0.
+	1 to: n do: [ :i | sum := sum + (i \\ 7) + (i // 3) ].
+	^ sum'.
+Object compile: 'lpPrint: n
+	| size |
+	size := 0.
+	1 to: n do: [ :i | size := size + i printString size ].
+	^ size'.
+Object compile: 'lpLookup: aDictionary keys: someKeys times: n
+	| sum |
+	sum := 0.
+	1 to: n do: [ :i | someKeys do: [ :key | sum := sum + (aDictionary at: key) ] ].
+	^ sum'.
+text := String new: 24 withAll: $a.
+other := (String new: 24 withAll: $a) at: 24 put: $b; yourself.
+big := 2 raisedTo: 100.
+numbers := Array new: 8 withAll: 7.
+keys := (1 to: 16) collect: [ :i | 'key number ' , i printString ].
+dictionary := Dictionary new.
+keys doWithIndex: [ :key :i | dictionary at: key copy put: i ].
 bytes := ByteArray new: 4194304.
 blocks := Dictionary new.
+"the tasks of more.st"
+blocks at: 'hash' put: [ nil lpHash: text times: 100000 ].
+blocks at: 'compare' put: [ nil lpCompare: text with: other times: 100000 ].
+blocks at: 'multiply' put: [ nil lpMultiply: big times: 50000 ].
+blocks at: 'copy' put: [ nil lpCopy: numbers times: 100000 ].
+blocks at: 'divide' put: [ nil lpDivide: 300000 ].
+blocks at: 'print' put: [ nil lpPrint: 30000 ].
+blocks at: 'lookup' put: [ nil lpLookup: dictionary keys: keys times: 2000 ].
 blocks at: 'none' put: nil.
 blocks at: 'interpreted' put: [ nil lpInterpretedLoop: 400000 ].
 blocks at: 'compiled' put: [ nil lpCompiledLoop: 2500000 ].
