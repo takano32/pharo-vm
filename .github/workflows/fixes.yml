@@ -1,0 +1,84 @@
+name: Four fixes from OpenSmalltalk-VM
+on: [push]
+permissions: {contents: read, actions: read}
+env:
+  RAW: https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a
+jobs:
+  x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the C and build the VMs in the project's docker image
+        run: |
+          curl -fsSL -o Dockerfile $RAW/docker/ubuntu-amd64/Dockerfile
+          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
+          mkdir -p work vms && chmod 777 work vms
+          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh /work /vms
+          mkdir generated && mv vms/generated-*.tar.gz generated/ && tar -czf vms.tar.gz vms
+      - uses: actions/upload-artifact@v4
+        with: {name: generated, path: generated}
+      - uses: actions/upload-artifact@v4
+        with: {name: vms-X64, path: vms.tar.gz}
+  aarch64:
+    needs: x86_64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: generated, path: given}
+      - name: Build the VMs in the project's docker image
+        run: |
+          curl -fsSL -o Dockerfile $RAW/docker/ubuntu-arm64/Dockerfile
+          sed -i 's|^FROM arm64v8/ubuntu as|FROM arm64v8/ubuntu:22.04 as|' Dockerfile
+          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
+          mkdir -p work vms && chmod 777 work vms
+          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh /work /vms /here/given
+          tar -czf vms.tar.gz vms
+      - uses: actions/upload-artifact@v4
+        with: {name: vms-ARM64, path: vms.tar.gz}
+  check:
+    needs: [x86_64, aarch64]
+    if: always() && needs.x86_64.result == 'success'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: "vms-${{ runner.arch }}", path: .}
+      - run: |
+          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
+          tar -xzf vms.tar.gz && bash vm/check.sh vms out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "check-${{ runner.arch }}", path: out}
+  vmmaker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [up, fix, tests-only]
+    steps:
+      - uses: actions/checkout@v4
+      - name: The VM's own tests, on x86_64 (they simulate every processor)
+        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3 uuid-dev libssl-dev libtool automake
+          bash vm/image.sh libraries libs
+          case ${{ matrix.what }} in
+            up) bash vm/image.sh image vmmaker;;
+            fix) bash vm/image.sh image vmmaker vm/fix.patch;;
+            tests-only) bash vm/image.sh image vmmaker vm/fix.patch '*VMMakerTests*';;
+          esac
+          cp libs/*.so vmmaker/; mkdir results; cd vmmaker; export LD_LIBRARY_PATH=$PWD
+          for p in VMMakerTests $([ ${{ matrix.what }} = tests-only ] || echo Slang-Tests); do timeout 3600 ./vm/pharo --headless --logLevel=4 VMMaker.image test --junit-xml-output $p > ../results/$p.txt 2>&1 || echo "$p ended with $?"; tail -n 3 ../results/$p.txt | cut -c1-300; done
+          tar -czf ../results/xml.tar.gz *.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "vm-tests-${{ matrix.what }}", path: results}

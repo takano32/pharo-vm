@@ -1,1 +1,1 @@
-Measurements of a change to the Pharo VM: unlinkSendsOf:isMNUSelector: asks the code zone whether it has the selector before it visits every method. Nothing here is meant to be merged.
+Checks of four fixes to the Pharo VM that were ported from OpenSmalltalk-VM (vm/fix.patch), before they are proposed to the project. Nothing here is meant to be merged.
