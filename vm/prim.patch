@@ -1,0 +1,355 @@
+diff --git a/smalltalksrc/VMMaker/CogARMCompiler.class.st b/smalltalksrc/VMMaker/CogARMCompiler.class.st
+index f17f76bc4..877133ac8 100644
+--- a/smalltalksrc/VMMaker/CogARMCompiler.class.st
++++ b/smalltalksrc/VMMaker/CogARMCompiler.class.st
+@@ -513,6 +513,7 @@ CogARMCompiler >> computeMaximumSize [
+ 		"Control"
+ 		[Call]					-> [^4].
+ 		[CallFull]				-> [^self literalLoadInstructionBytes + 4].
++		[CallR]					-> [^4].
+ 		[JumpR]					-> [^4].
+ 		[Jump]					-> [^4].
+ 		[JumpFull]				-> [^self literalLoadInstructionBytes + 4].
+@@ -862,6 +863,16 @@ CogARMCompiler >> concretizeCallFull [
+ 	^machineCodeSize := instrOffset + 4
+ ]
+ 
++{ #category : 'generate machine code - concretize' }
++CogARMCompiler >> concretizeCallR [
++	"Will get inlined into concretizeAt: switch."
++	<inline: true>
++	| reg |
++	reg := operands at: 0.
++	self machineCodeAt: 0 put: (self blx: reg).
++	^machineCodeSize := 4
++]
++
+ { #category : 'generate machine code - concretize' }
+ CogARMCompiler >> concretizeCmpRdRd [
+ 	"Will get inlined into concretizeAt: switch."
+@@ -1907,6 +1918,7 @@ CogARMCompiler >> dispatchConcretize [
+ 		"Control"
+ 		[Call]						-> [^self concretizeCall]. "call code within code space"
+ 		[CallFull]					-> [^self concretizeCallFull]. "call code anywhere in address space"
++		[CallR]						-> [^self concretizeCallR].
+ 		[JumpR]						-> [^self concretizeJumpR].
+ 		[JumpFull]					-> [^self concretizeJumpFull]."jump within address space"
+ 		[JumpLong]					-> [^self concretizeConditionalJump: AL]."jumps witihn code space"
+diff --git a/smalltalksrc/VMMaker/CogARMv8Compiler.class.st b/smalltalksrc/VMMaker/CogARMv8Compiler.class.st
+index 65e759acf..4580d4b02 100644
+--- a/smalltalksrc/VMMaker/CogARMv8Compiler.class.st
++++ b/smalltalksrc/VMMaker/CogARMv8Compiler.class.st
+@@ -1047,6 +1047,7 @@ CogARMv8Compiler >> computeMaximumSize [
+ 		"Control"
+ 		[Call]					-> [^4].
+ 		[CallFull]				-> [^self literalLoadInstructionBytes + 4].
++		[CallR]					-> [^4].
+ 		[JumpR]					-> [^4].
+ 		[Jump]					-> [^4].
+ 		[JumpFull]				-> [^self literalLoadInstructionBytes + 4].
+@@ -1640,6 +1641,16 @@ CogARMv8Compiler >> concretizeCallFull [
+ 	^ machineCodeSize := instrOffset + 4
+ ]
+ 
++{ #category : 'generate machine code - concretize' }
++CogARMv8Compiler >> concretizeCallR [
++	"Will get inlined into concretizeAt: switch."
++	<inline: true>
++	| reg |
++	reg := operands at: 0.
++	self machineCodeAt: 0 put: (self blr: reg).
++	^ machineCodeSize := 4
++]
++
+ { #category : 'generate machine code' }
+ CogARMv8Compiler >> concretizeCmpC32R [
+ 
+@@ -3466,6 +3477,7 @@ CogARMv8Compiler >> dispatchConcretize [
+ 		"Control"
+ 		[Call]						-> [^self concretizeCall]. "call code within code space"
+ 		[CallFull]					-> [^self concretizeCallFull]. "call code anywhere in address space"
++		[CallR]						-> [^self concretizeCallR].
+ 		[JumpR]						-> [^self concretizeJumpR].
+ 		[JumpFull]					-> [^self concretizeJumpFull]."jump within address space"
+ 		[JumpLong]					-> [^self concretizeJumpLong]."jumps witihn code space"
+diff --git a/smalltalksrc/VMMaker/CogOutOfLineLiteralsRiscV64Compiler.class.st b/smalltalksrc/VMMaker/CogOutOfLineLiteralsRiscV64Compiler.class.st
+index 7cf569b65..b8a3bc03d 100644
+--- a/smalltalksrc/VMMaker/CogOutOfLineLiteralsRiscV64Compiler.class.st
++++ b/smalltalksrc/VMMaker/CogOutOfLineLiteralsRiscV64Compiler.class.st
+@@ -927,6 +927,7 @@ CogOutOfLineLiteralsRiscV64Compiler >> computeMaximumSize [
+ 			"Control"
+ 			([ Call ]                 -> [ ^ self callInstructionByteSize ]).
+ 			([ CallFull ]             -> [ ^ self literalLoadInstructionBytes + 4 ]).
++			([ CallR ]                -> [ ^ 4 ]).
+ 			([ JumpR ]                -> [ ^ 4 ]).
+ 			([ Jump ]                 -> [ ^ 4 ]).
+ 			([ JumpFull ]             -> [ ^ self literalLoadInstructionBytes + 4 ]).
+@@ -1710,6 +1711,16 @@ CogOutOfLineLiteralsRiscV64Compiler >> concretizeCallFull [
+ 	^ machineCodeSize := instrOffset + 4
+ ]
+ 
++{ #category : 'concretization' }
++CogOutOfLineLiteralsRiscV64Compiler >> concretizeCallR [
++	"Will get inlined into concretizeAt: switch."
++	<inline: true>
++	| reg |
++	reg := operands at: 0.
++	self machineCodeAt: 0 put: (self jumpTo: reg withOffset: 0 andStorePreviousPCPlus4in: LR).
++	^ machineCodeSize := 4
++]
++
+ { #category : 'concretization' }
+ CogOutOfLineLiteralsRiscV64Compiler >> concretizeCmpC32R [
+ 
+@@ -3709,6 +3720,7 @@ CogOutOfLineLiteralsRiscV64Compiler >> dispatchConcretize [
+ 		"Control"
+ 		[Call]					-> [ ^ self concretizeCall ].     "call code within code space"
+ 		[CallFull]			-> [ ^ self concretizeCallFull ]. "call code anywhere in address space"
++		[CallR]				-> [ ^ self concretizeCallR ].
+ 		[JumpR]				-> [ ^ self concretizeJumpR ].
+ 		[JumpFull]			-> [ ^ self concretizeJumpFull ]. "jump within address space"
+ 		[JumpLong]			-> [ ^ self concretizeJumpLong ]. "jumps witihn code space"
+diff --git a/smalltalksrc/VMMaker/Cogit.class.st b/smalltalksrc/VMMaker/Cogit.class.st
+index fca60e87b..649e22a3f 100644
+--- a/smalltalksrc/VMMaker/Cogit.class.st
++++ b/smalltalksrc/VMMaker/Cogit.class.st
+@@ -1498,7 +1498,7 @@ ceEnterCogCodePopReceiverReg
+ 	this is an enilopmart and not called from machine code
+ 
+ cePrimReturnEnterCogCode
+-	this is an enilopmart and not called from machine code
++	this is jumped to from a method whose primitive may call back; it calls the primitive, which returns into it
+ 
+ ceTraceLinkedSendTrampoline
+ 	return pc left on stack because ceTraceLinkedSend always returns directly
+diff --git a/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st b/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st
+index 2975cdff1..d98baae55 100644
+--- a/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st
++++ b/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st
+@@ -9,7 +9,6 @@ Class {
+ 		'primSetFunctionLabel',
+ 		'primInvokeInstruction',
+ 		'externalPrimCallOffsets',
+-		'externalPrimJumpOffsets',
+ 		'externalSetPrimOffsets',
+ 		'introspectionDataIndex',
+ 		'introspectionData'
+@@ -62,8 +61,6 @@ SimpleStackBasedCogit class >> declareCVarsIn: aCCodeGenerator [
+ 	aCCodeGenerator
+ 		var: #externalPrimCallOffsets
+ 			declareC: 'sqInt externalPrimCallOffsets[MaxNumArgs + 1]';
+-		var: #externalPrimJumpOffsets
+-			declareC: 'sqInt externalPrimJumpOffsets[MaxNumArgs + 1]';
+ 		var: #externalSetPrimOffsets
+ 			declareC: 'sqInt externalSetPrimOffsets[MaxNumArgs + 1]';
+ 		var: #primSetFunctionLabel type: #'AbstractInstruction *';
+@@ -647,17 +644,16 @@ SimpleStackBasedCogit >> compileInterpreterPrimitiveMayCallBack: primitiveRoutin
+ 	"Invoke the primitive"
+ 	self PrefetchAw: coInterpreter primFailCodeAddress.
+ 
+-			"Sideways call the C primitive routine so that we return through cePrimReturnEnterCogCode."
++			"Jump to cePrimReturnEnterCogCode, which calls the C primitive routine through primitiveFunctionPointer.
++			  The call is there and not here because this method may move while the primitive runs."
+ 			"On Spur ceActivateFailingPrimitiveMethod: would like to retry if forwarders
+ 			  are found. So insist on PrimCallNeedsPrimitiveFunction being set too."
+ 			 self assert: (flags anyMask: PrimCallNeedsPrimitiveFunction).
+-			 backEnd
+-				genMarshallNArgs: 0 arg: 0 arg: 0 arg: 0 arg: 0;
+-				genSubstituteReturnAddress:
+-					((flags anyMask: PrimCallCollectsProfileSamples)
+-						ifTrue: [cePrimReturnEnterCogCodeProfiling]
+-						ifFalse: [cePrimReturnEnterCogCode]).
+-			 primInvokeInstruction := self JumpFullRT: primitiveRoutine asInteger.
++			 backEnd genMarshallNArgs: 0 arg: 0 arg: 0 arg: 0 arg: 0.
++			 primInvokeInstruction := self JumpFullRT:
++				((flags anyMask: PrimCallCollectsProfileSamples)
++					ifTrue: [cePrimReturnEnterCogCodeProfiling]
++					ifFalse: [cePrimReturnEnterCogCode]).
+ 			
+ 
+ 	(flags anyMask: PrimCallCollectsProfileSamples) ifTrue:
+@@ -1742,7 +1738,9 @@ SimpleStackBasedCogit >> genPrimReturn [
+ 
+ { #category : 'initialization' }
+ SimpleStackBasedCogit >> genPrimReturnEnterCogCodeEnilopmart: profiling [
+-	"Generate the substitute return code for an external or FFI primitive call.
++	"Generate the code that calls an external or FFI primitive, primitiveFunctionPointer, and returns from it.
++	 Calling it, instead of jumping to it with a substitute return address, keeps calls and returns paired, as
++	 the processor needs to predict the return of the primitive and those of the senders.
+ 	 On success simply return, extracting numArgs from newMethod.
+ 	 On primitive failure call ceActivateFailingPrimitiveMethod: newMethod."
+ 	| jmpSample continuePostSample jmpFail |
+@@ -1750,6 +1748,8 @@ SimpleStackBasedCogit >> genPrimReturnEnterCogCodeEnilopmart: profiling [
+ 	<var: #continuePostSample type: #'AbstractInstruction *'>
+ 	<var: #jmpFail type: #'AbstractInstruction *'>
+ 	self zeroOpcodeIndex.
++	self MoveAw: coInterpreter primitiveFunctionPointerAddress R: TempReg.
++	self CallR: TempReg.
+ 	backEnd hasVarBaseRegister ifTrue:
+ 		[self MoveCq: self varBaseAddress R: VarBaseReg]. "Must happen sometime"
+ 
+@@ -3071,19 +3071,17 @@ SimpleStackBasedCogit >> putSelfInReceiverResultReg [
+ SimpleStackBasedCogit >> recordCallOffsetIn: cogMethod [
+ 	<api>
+ 	<var: #cogMethod type: #'CogMethod *'>
+-	| offset offsetTable |
+-	<var: #offsetTable type: #'sqInt *'>
++	| offset |
+ 	offset := primSetFunctionLabel address - cogMethod asInteger.
+ 	(externalSetPrimOffsets at: cogMethod cmNumArgs) isNil
+ 		ifTrue: [externalSetPrimOffsets at: cogMethod cmNumArgs put: offset]
+ 		ifFalse: [self assert: (externalSetPrimOffsets at: cogMethod cmNumArgs) = offset].
+-	offsetTable := primInvokeInstruction isJump
+-						ifTrue: [externalPrimJumpOffsets]
+-						ifFalse: [externalPrimCallOffsets].
++	"A primitive that may call back is called through primitiveFunctionPointer; there is no call to rewrite."
++	primInvokeInstruction isJump ifTrue: [^self].
+ 	offset := primInvokeInstruction address + primInvokeInstruction machineCodeSize - cogMethod asInteger.
+-	(offsetTable at: cogMethod cmNumArgs) isNil
+-		ifTrue: [offsetTable at: cogMethod cmNumArgs put: offset]
+-		ifFalse: [self assert: (offsetTable at: cogMethod cmNumArgs) = offset]
++	(externalPrimCallOffsets at: cogMethod cmNumArgs) isNil
++		ifTrue: [externalPrimCallOffsets at: cogMethod cmNumArgs put: offset]
++		ifFalse: [self assert: (externalPrimCallOffsets at: cogMethod cmNumArgs) = offset]
+ ]
+ 
+ { #category : 'testing' }
+@@ -3140,19 +3138,15 @@ SimpleStackBasedCogit >> rewritePrimInvocationIn: cogMethod to: primFunctionPoin
+ 		flags := self
+ 			         primitivePropertyFlags: primIndex
+ 			         primitiveDescriptor: self primitiveDescriptor.
++		address := cogMethod asUnsignedInteger
++		           + (externalSetPrimOffsets at: cogMethod cmNumArgs).
+ 		(flags anyMask: PrimCallNeedsPrimitiveFunction) ifTrue: [ 
+ 			backEnd
+ 				storeLiteral: primFunctionPointer asUnsignedInteger
+-				beforeFollowingAddress: cogMethod asUnsignedInteger
+-					+ (externalSetPrimOffsets at: cogMethod cmNumArgs) ].
+-		"See compileInterpreterPrimitive:"
++				beforeFollowingAddress: address ].
++		"See compileInterpreterPrimitive: and compileInterpreterPrimitiveMayCallBack:flags:"
+ 		(flags anyMask: PrimCallMayCallBack)
+-			ifTrue: [ 
+-				address := cogMethod asUnsignedInteger
+-				           + (externalPrimJumpOffsets at: cogMethod cmNumArgs).
+-				extent := backEnd
+-					          rewriteJumpFullAt: address
+-					          target: primFunctionPointer asUnsignedInteger ]
++			ifTrue: [ extent := 0 ]
+ 			ifFalse: [ 
+ 				address := cogMethod asUnsignedInteger
+ 				           + (externalPrimCallOffsets at: cogMethod cmNumArgs).
+@@ -3184,7 +3178,6 @@ SimpleStackBasedCogit >> setInterpreter: aCoInterpreter [
+ 	<doNotGenerate>
+ 	super setInterpreter: aCoInterpreter.
+ 	primitiveGeneratorTable := self class primitiveTable.
+-	externalPrimJumpOffsets := CArrayAccessor on: (Array new: MaxNumArgs + 1).
+ 	externalPrimCallOffsets := CArrayAccessor on: (Array new: MaxNumArgs + 1).
+ 	externalSetPrimOffsets := CArrayAccessor on: (Array new: MaxNumArgs + 1)
+ ]
+@@ -3290,7 +3283,6 @@ SimpleStackBasedCogit >> voidCogCompiledCode [
+ 	methodZone clearCogCompiledCode.
+ 	0 to: MaxNumArgs do:
+ 		[:i|
+-		externalPrimJumpOffsets at: i put: nil.
+ 		externalPrimCallOffsets at: i put: nil.
+ 		externalSetPrimOffsets at: i put: nil]
+ ]
+diff --git a/smalltalksrc/VMMakerTests/VMJITPrimitiveCallingTest.class.st b/smalltalksrc/VMMakerTests/VMJITPrimitiveCallingTest.class.st
+index c1f9413e7..24c5ca2cb 100644
+--- a/smalltalksrc/VMMakerTests/VMJITPrimitiveCallingTest.class.st
++++ b/smalltalksrc/VMMakerTests/VMJITPrimitiveCallingTest.class.st
+@@ -9,6 +9,44 @@ Class {
+ 	#tag : 'JitTests'
+ }
+ 
++{ #category : 'helpers' }
++VMJITPrimitiveCallingTest >> assertIsCalledPrimitiveThatMayCallBack [
++
++	"Run a method with a primitive that may call back, until the primitive is entered.
++	The instruction before its return address should be a call. Otherwise the processor does not predict
++	the return of the primitive, nor the returns of the senders above it."
++
++	| callingMethod returnAddress instructions |
++
++	"The primitive 173 is marked as mayCallBack"
++	interpreter primitiveTable at: 1 + 173 put: #primitiveThatDoNothingWithOneArgument.
++	callingMethod := self jitMethod: (self findMethod: #methodThatCallPrimitive173:).
++
++	self initStack.
++
++	machineSimulator invalidAccessHandler: [ :invalidAccess |
++		(cogit simulatedTrampolines at: invalidAccess address ifAbsent: [ nil ]) ifNotNil: [ :called |
++			self assert: called selector equals: #primitiveThatDoNothingWithOneArgument.
++			returnAddress := cogit backend hasLinkRegister
++				ifTrue: [ machineSimulator linkRegisterValue ]
++				ifFalse: [ machineSimulator peekAddress ].
++			instructions := machineSimulator disassembleFrom: (cogit codeEntryFor: returnAddress) opcodes: 4.
++			^ self assert: (instructions anySatisfy: [ :each |
++				each address + each size = returnAddress and: [
++					#( 'call' 'blr' 'blx' 'jalr' ) anySatisfy: [ :call |
++						each assemblyCodeString trimBoth beginsWith: call ] ] ]) ].
++		cogit handleSimulationTrap: (UnicornSimulationTrap simulator: machineSimulator error: invalidAccess).
++		true ].
++
++	self 
++		callCogMethod: callingMethod 
++		receiver: memory nilObject 
++		arguments: {memory falseObject}
++		returnAddress: callerAddress.
++
++	self fail: 'The primitive was not entered'
++]
++
+ { #category : 'helpers' }
+ VMJITPrimitiveCallingTest >> initStack [
+ 
+@@ -812,6 +850,22 @@ VMJITPrimitiveCallingTest >> testPrimitiveIsNotTracedIfNotCalled [
+ 
+ ]
+ 
++{ #category : 'tests - may call back' }
++VMJITPrimitiveCallingTest >> testPrimitiveThatMayCallBackIsCalled [
++
++	self assertIsCalledPrimitiveThatMayCallBack
++]
++
++{ #category : 'tests - may call back' }
++VMJITPrimitiveCallingTest >> testPrimitiveThatMayCallBackIsCalledWhenProfiling [
++
++	"With a profile semaphore, the code that takes samples is generated"
++	interpreter profileSemaphore: self newZeroSizedObject.
++	interpreter nextProfileTick: 0.
++
++	self assertIsCalledPrimitiveThatMayCallBack
++]
++
+ { #category : 'tests - fail fast' }
+ VMJITPrimitiveCallingTest >> testPrimitiveWithPrimitiveFailExecutesFallbackCode [
+ 
+@@ -907,3 +961,25 @@ VMJITPrimitiveCallingTest >> testPrimitiveWithoutFunctionExecutesFallbackCode [
+ 	
+ 
+ ]
++
++{ #category : 'tests - may call back' }
++VMJITPrimitiveCallingTest >> testRewritingNamedPrimitiveCallsTheNewPrimitive [
++
++	"When a named primitive is found, or flushed, the methods that are already compiled have to call the new function."
++
++	| callingMethod |
++
++	interpreter primitiveFailCount: 0.
++	callingMethod := self jitMethod: (self findMethod: #methodThatCallNamedPrimitive:).
++	cogit rewritePrimInvocationIn: callingMethod to: #primitiveFailCounting.
++
++	self initStack.
++
++	self 
++		callCogMethod: callingMethod 
++		receiver: memory nilObject 
++		arguments: {memory nilObject}
++		returnAddress: callerAddress.
++
++	self assert: interpreter primitiveFailCount equals: 1
++]

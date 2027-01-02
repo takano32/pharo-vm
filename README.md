@@ -1,13 +1,11 @@
-# Huge pages for the heap of the Pharo VM
+# Calling the primitives that may call back
 
 Measurements only; nothing here is meant to be merged.
 
-- `vm/build.sh` builds the VM (pharo-project/pharo-vm, Linux) the way the project's Jenkinsfile does, once as it is and
-  once per variant: `huge` is the change, `first` asks only for the spaces made at the start, `inline` is the project's
-  pull request 1291, `inline-huge` both.
-- `huge.py` runs on one machine and times and weighs them; its first lines say what each part does. It uses the
-  helpers of `survey.py` (from the branch measure/cpu-survey).
-- `bench/thp.c` starts a program with huge pages switched off for its process, so that one binary can be measured
-  with and without them.
-- `bench/other-systems.sh` shows that nothing changes where MADV_HUGEPAGE does not exist (macOS, FreeBSD).
-  `bench/stub/` holds three headers of the VM's generated C, which that compilation wants.
+- `vm/prim.patch` is the change. `vm/build.sh` builds the VM (pharo-project/pharo-vm, Linux) the way the project's
+  Jenkinsfile does, with and without it, each with its machine code at four places; `vm/inline.patch` is the project's
+  pull request 1291. `vm/image.sh` makes the image that holds the VM's own tests, and the simulators they need.
+- `prim.py` runs on one machine and times the VMs; its first lines say what each part does. It uses the helpers of
+  `survey.py` (from the branch measure/cpu-survey).
+- The workflow also runs the VM's own tests (VMMakerTests, Slang-Tests) as the project has them, with the change, and
+  with only the new tests, which have to fail; and the image's tests with both VMs.

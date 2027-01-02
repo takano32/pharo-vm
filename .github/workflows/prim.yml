@@ -1,0 +1,134 @@
+name: Calls of primitives
+# The generated C of the VM as the project has it comes from the run UP_C of another branch of this repository.
+# Measurements only; nothing here is meant to be merged.
+on: [push]
+permissions: {contents: read, actions: read}
+env:
+  UP_C: '53253247856'
+  RAW: https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the C with the change, in the project's docker image
+        run: |
+          curl -fsSL -o Dockerfile $RAW/docker/ubuntu-amd64/Dockerfile
+          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
+          mkdir -p work vms && chmod 777 work vms
+          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh generate /work /vms
+      - uses: actions/upload-artifact@v4
+        with: {name: generated-prim, path: vms/generated-prim.tar.gz}
+  build:
+    needs: generate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        base: [up, prim, inline, prim-inline]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-x86_64, path: given, run-id: '${{ env.UP_C }}', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {name: generated-prim, path: given}
+      - name: Build one VM at four places in the project's docker image
+        run: |
+          image=ubuntu-amd64; [ "$(uname -m)" != aarch64 ] || image=ubuntu-arm64
+          curl -fsSL -o Dockerfile $RAW/docker/$image/Dockerfile
+          sed -i 's|^FROM arm64v8/ubuntu as|FROM arm64v8/ubuntu:22.04 as|' Dockerfile
+          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
+          tar -C given -xzf given/vms.tar.gz vms/generated.tar.gz
+          mkdir -p work vms && chmod 777 work vms; b=${{ matrix.base }}
+          docker run --rm -e VARIANTS="$b-at0 $b-at16 $b-at32 $b-at48" -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh build /work /vms /here/given/vms/generated.tar.gz /here/given/generated-prim.tar.gz
+          tar -czf vms-$b.tar.gz vms
+      - uses: actions/upload-artifact@v4
+        with: {name: "vms-${{ matrix.os }}-${{ matrix.base }}", path: "vms-${{ matrix.base }}.tar.gz"}
+  measure:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        set: [plain, inline]
+        box: [1, 2, 3, 4, 5, 6]
+        exclude:
+          - {set: inline, box: 4}
+          - {set: inline, box: 5}
+          - {set: inline, box: 6}
+          - {os: ubuntu-24.04-arm, box: 5}
+          - {os: ubuntu-24.04-arm, box: 6}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {pattern: "vms-${{ matrix.os }}-*", path: ., merge-multiple: true}
+      - name: Measure
+        env: {SURVEY_SEED: "${{ matrix.box }}", PRIM_SET: "${{ matrix.set }}"}
+        run: |
+          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
+          for z in vms-*.tar.gz; do tar -xzf $z; done
+          SURVEY_OUT="$PWD/out" SURVEY_VMS="$PWD/vms" python3 prim.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "prim-${{ matrix.set }}-${{ matrix.os }}-${{ matrix.box }}", path: out}
+  image-tests:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        vm: [up, prim]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: "vms-${{ matrix.os }}-${{ matrix.vm }}", path: .}
+      - name: The image's tests, as the project's Jenkinsfile runs them
+        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
+        run: |
+          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
+          tar -xzf vms-*.tar.gz; mkdir runTests; cd runTests
+          wget -q -O - https://get.pharo.org/64/140 | bash
+          cp -a ../vms/${{ matrix.vm }}-at0/. .
+          curl -fsSL -o patch.st $RAW/scripts/patchPharoPreTests.st
+          ./pharo --logLevel=4 Pharo.image st --save --quit patch.st
+          timeout 3600 ./pharo --logLevel=4 Pharo.image test --junit-xml-output --stage-name prim '.*' > ../tests.txt 2>&1 || echo "ended with $?"
+          tail -5 ../tests.txt
+          tar -czf ../tests.tar.gz *.xml ../tests.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "tests-${{ matrix.os }}-${{ matrix.vm }}", path: tests.tar.gz}
+  vm-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [up, prim, tests-only]
+    steps:
+      - uses: actions/checkout@v4
+      - name: The VM's own tests
+        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
+        run: |
+          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
+          bash vm/image.sh libraries libs
+          case ${{ matrix.what }} in
+            up) bash vm/image.sh image vmmaker;;
+            prim) bash vm/image.sh image vmmaker vm/prim.patch;;
+            tests-only) bash vm/image.sh image vmmaker vm/prim.patch '*VMMakerTests*';;
+          esac
+          cp libs/*.so vmmaker/; mkdir results; cd vmmaker; export LD_LIBRARY_PATH=$PWD
+          timeout 1200 ./vm/pharo --headless VMMaker.image st --quit ../bench/classes.st VMJITPrimitiveCallingTest,VMCodeCompactionTest 2>&1 | tee ../results/classes.txt | head -60
+          if [ ${{ matrix.what }} != tests-only ]; then
+            for p in VMMakerTests Slang-Tests; do timeout 3600 ./vm/pharo --headless --logLevel=4 VMMaker.image test --junit-xml-output $p > ../results/$p.txt 2>&1 || echo "$p ended with $?"; tail -n 3 ../results/$p.txt | cut -c1-300; done
+            tar -czf ../results/xml.tar.gz *.xml
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "vm-tests-${{ matrix.what }}", path: results}
