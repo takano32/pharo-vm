@@ -1,5 +1,6 @@
 name: Four fixes from OpenSmalltalk-VM
 on: [push]
+concurrency: {group: fixes, cancel-in-progress: true}
 permissions: {contents: read, actions: read}
 env:
   RAW: https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a
@@ -63,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [up, fix, tests-only]
+        what: [up, one, all]
     steps:
       - uses: actions/checkout@v4
       - name: The VM's own tests, on x86_64 (they simulate every processor)
@@ -71,13 +72,9 @@ jobs:
         run: |
           sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3 uuid-dev libssl-dev libtool automake
           bash vm/image.sh libraries libs
-          case ${{ matrix.what }} in
-            up) bash vm/image.sh image vmmaker;;
-            fix) bash vm/image.sh image vmmaker vm/fix.patch;;
-            tests-only) bash vm/image.sh image vmmaker vm/fix.patch '*VMMakerTests*';;
-          esac
+          p=vm/${{ matrix.what }}.patch; [ -e $p ] || p=; bash vm/image.sh image vmmaker $p
           cp libs/*.so vmmaker/; mkdir results; cd vmmaker; export LD_LIBRARY_PATH=$PWD
-          for p in VMMakerTests $([ ${{ matrix.what }} = tests-only ] || echo Slang-Tests); do timeout 3600 ./vm/pharo --headless --logLevel=4 VMMaker.image test --junit-xml-output $p > ../results/$p.txt 2>&1 || echo "$p ended with $?"; tail -n 3 ../results/$p.txt | cut -c1-300; done
+          for p in VMMakerTests Slang-Tests; do timeout 3600 ./vm/pharo --headless --logLevel=4 VMMaker.image test --junit-xml-output $p > ../results/$p.txt 2>&1 || echo "$p ended with $?"; tail -n 3 ../results/$p.txt | cut -c1-300; done
           tar -czf ../results/xml.tar.gz *.xml
       - uses: actions/upload-artifact@v4
         if: always()

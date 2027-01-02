@@ -1,1 +1,1 @@
-Checks of four fixes to the Pharo VM that were ported from OpenSmalltalk-VM (vm/fix.patch), before they are proposed to the project. Nothing here is meant to be merged.
+Checks of fixes to the Pharo VM: vm/one.patch makes 0 / 0 fail on ARMv8 (ported from OpenSmalltalk-VM); vm/all.patch is that change with the pull requests 1222, 1263 and 1265 of pharo-project/pharo-vm. Nothing here is meant to be merged.

@@ -1,0 +1,67 @@
+diff --git a/smalltalksrc/VMMaker/CogObjectRepresentation.class.st b/smalltalksrc/VMMaker/CogObjectRepresentation.class.st
+index e52b13c02..eee3673c5 100644
+--- a/smalltalksrc/VMMaker/CogObjectRepresentation.class.st
++++ b/smalltalksrc/VMMaker/CogObjectRepresentation.class.st
+@@ -768,6 +768,8 @@ CogObjectRepresentation >> genPrimitiveDivide [
+ 	"We must shift away the tags, not just subtract them, so that the
+ 	 overflow case doesn't actually overflow the machine instruction."
+ 	self genConvertSmallIntegerToIntegerInReg: ClassReg.
++	(cogit lastOpcode setsConditionCodesFor: JumpZero) ifFalse:
++		[cogit CmpCq: 0 R: ClassReg].
+ 	jumpZero := cogit JumpZero: 0.
+ 	cogit MoveR: ReceiverResultReg R: TempReg.
+ 	self genConvertSmallIntegerToIntegerInReg: TempReg.
+diff --git a/smalltalksrc/VMMakerTests/VMJittedGeneralPrimitiveTest.class.st b/smalltalksrc/VMMakerTests/VMJittedGeneralPrimitiveTest.class.st
+index d647fb061..b20c1f954 100644
+--- a/smalltalksrc/VMMakerTests/VMJittedGeneralPrimitiveTest.class.st
++++ b/smalltalksrc/VMMakerTests/VMJittedGeneralPrimitiveTest.class.st
+@@ -1188,6 +1188,25 @@ VMJittedGeneralPrimitiveTest >> testPrimitiveDivideFailsWhenArgumentIsNotSmallIn
+ 	self runFrom: primitiveAddress until: endInstruction address.
+ ]
+ 
++{ #category : 'tests - primitiveDivide' }
++VMJittedGeneralPrimitiveTest >> testPrimitiveDivideFailsWithZeroDividedByZero [
++	
++	| endInstruction primitiveAddress |
++	"An inexact division fails anyway, so only zero divided by zero needs the check of the divisor.
++	 Some processors, ARMv8 among them, answer 0 and a remainder of 0 instead of trapping"
++	
++	cogit receiverTags: memory smallIntegerTag.
++	
++	primitiveAddress := self compile: [ 
++		cogit objectRepresentation genPrimitiveDivide.
++		"If the primitive fails it continues, so we need to have an instruction to detect the end"
++		endInstruction := cogit Stop ].
++
++	self prepareStackForSendReceiver: (memory integerObjectOf: 0) arguments: { memory integerObjectOf: 0 }.
++	
++	self runFrom: primitiveAddress until: endInstruction address.
++]
++
+ { #category : 'tests - primitiveDivide' }
+ VMJittedGeneralPrimitiveTest >> testPrimitiveDivideFailsWithZeroDivision [
+ 	
+@@ -1712,6 +1731,23 @@ VMJittedGeneralPrimitiveTest >> testPrimitiveLessThanReturnsABooleanWhenNegative
+ 	self assert: self machineSimulator receiverRegisterValue equals: (memory falseObject).
+ ]
+ 
++{ #category : 'tests - primitiveMod' }
++VMJittedGeneralPrimitiveTest >> testPrimitiveModFailsWithZeroModuloZero [
++	
++	| endInstruction primitiveAddress |
++	
++	cogit receiverTags: memory smallIntegerTag.
++	
++	primitiveAddress := self compile: [ 
++		cogit objectRepresentation genPrimitiveMod.
++		"If the primitive fails it continues, so we need to have an instruction to detect the end"
++		endInstruction := cogit Stop ].
++
++	self prepareStackForSendReceiver: (memory integerObjectOf: 0) arguments: { memory integerObjectOf: 0 }.
++	
++	self runFrom: primitiveAddress until: endInstruction address.
++]
++
+ { #category : 'tests - primitiveMultiply' }
+ VMJittedGeneralPrimitiveTest >> testPrimitiveMultiplyDoesNotCompileIfReceiverTagIsNotSmallInteger [
+ 	

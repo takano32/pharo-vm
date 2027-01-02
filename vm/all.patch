@@ -1,0 +1,536 @@
+diff --git a/smalltalksrc/VMMaker/CogObjectRepresentation.class.st b/smalltalksrc/VMMaker/CogObjectRepresentation.class.st
+index e52b13c02..14a4776e2 100644
+--- a/smalltalksrc/VMMaker/CogObjectRepresentation.class.st
++++ b/smalltalksrc/VMMaker/CogObjectRepresentation.class.st
+@@ -331,7 +331,7 @@ CogObjectRepresentation >> genEnsureOopInRegNotForwarded: reg scratchReg: scratc
+ ]
+ 
+ { #category : 'compile abstract instructions' }
+-CogObjectRepresentation >> genEnsureOopInRegNotForwarded: reg scratchReg: scratch updatingSlot: index in: objReg [
++CogObjectRepresentation >> genEnsureOopInRegNotForwarded: reg scratchReg: scratch updatingSlot: index in: objReg inFrame: inFrame [
+ 	"Make sure that the oop in reg is not forwarded, updating the slot in objReg with the value."
+ 	<inline: true>
+ 	self flag: 'not safe unless there''s also a store check!!'.
+@@ -768,6 +768,8 @@ CogObjectRepresentation >> genPrimitiveDivide [
+ 	"We must shift away the tags, not just subtract them, so that the
+ 	 overflow case doesn't actually overflow the machine instruction."
+ 	self genConvertSmallIntegerToIntegerInReg: ClassReg.
++	(cogit lastOpcode setsConditionCodesFor: JumpZero) ifFalse:
++		[cogit CmpCq: 0 R: ClassReg].
+ 	jumpZero := cogit JumpZero: 0.
+ 	cogit MoveR: ReceiverResultReg R: TempReg.
+ 	self genConvertSmallIntegerToIntegerInReg: TempReg.
+diff --git a/smalltalksrc/VMMaker/CogObjectRepresentationForSpur.class.st b/smalltalksrc/VMMaker/CogObjectRepresentationForSpur.class.st
+index 2346db982..1dd9290d3 100644
+--- a/smalltalksrc/VMMaker/CogObjectRepresentationForSpur.class.st
++++ b/smalltalksrc/VMMaker/CogObjectRepresentationForSpur.class.st
+@@ -273,6 +273,12 @@ CogObjectRepresentationForSpur >> ceSmallActiveContextInMethodTrampoline: anInte
+ 	ceSmallActiveContextInMethodTrampoline := anInteger
+ ]
+ 
++{ #category : 'accessing' }
++CogObjectRepresentationForSpur >> ceStoreCheckContextReceiverTrampoline: anAddress [
++	<doNotGenerate>
++	ceStoreCheckContextReceiverTrampoline := anAddress
++]
++
+ { #category : 'accessing' }
+ CogObjectRepresentationForSpur >> ceStoreCheckTrampoline [
+ 	
+@@ -610,8 +616,9 @@ CogObjectRepresentationForSpur >> genEnsureOopInRegNotForwarded: reg scratchReg:
+ ]
+ 
+ { #category : 'compile abstract instructions' }
+-CogObjectRepresentationForSpur >> genEnsureOopInRegNotForwarded: reg scratchReg: scratch updatingSlot: index in: objReg [
+-	"Make sure that the oop in reg is not forwarded, updating the slot in objReg with the value."
++CogObjectRepresentationForSpur >> genEnsureOopInRegNotForwarded: reg scratchReg: scratch updatingSlot: index in: objReg inFrame: inFrame [
++	"Make sure that the oop in reg is not forwarded, updating the slot in objReg with the value.
++	 Without a frame the link register still holds the return address, so save it around the call."
+ 	| loop imm ok |
+ 	<var: #ok type: #'AbstractInstruction *'>
+ 	<var: #imm type: #'AbstractInstruction *'>
+@@ -639,7 +646,9 @@ CogObjectRepresentationForSpur >> genEnsureOopInRegNotForwarded: reg scratchReg:
+ 
+ 	"Check that we're meeting the contract of ceStoreCheckContextReceiverTrampoline."
+ 	self assert: (reg = Arg0Reg and: [scratch = TempReg and: [objReg = ReceiverResultReg]]).
+-	cogit CallRT: ceStoreCheckContextReceiverTrampoline.
++	cogit
++		evaluateTrampolineCallBlock: [cogit CallRT: ceStoreCheckContextReceiverTrampoline]
++		protectLinkRegIfNot: inFrame.
+ 
+ 	cogit Jump: loop.
+ 	ok jmpTarget: (imm jmpTarget: cogit Label).
+diff --git a/smalltalksrc/VMMaker/Cogit.class.st b/smalltalksrc/VMMaker/Cogit.class.st
+index fca60e87b..a03c3b661 100644
+--- a/smalltalksrc/VMMaker/Cogit.class.st
++++ b/smalltalksrc/VMMaker/Cogit.class.st
+@@ -11708,7 +11708,7 @@ Cogit >> unlinkIfFreeOrLinkedSend: annotation pc: mcpc of: theSelector [
+ Cogit >> unlinkIfInvalidClassSend: annotation pc: mcpc ignored: superfluity [
+ 	
+ 	<var: #mcpc type: #'char *'>
+-	| entryPoint |
++	| entryPoint tag |
+ 
+ 	(self isPureSendAnnotation: annotation) ifTrue:
+ 		[entryPoint := backEnd callTargetFromReturnAddress: mcpc asInteger.
+@@ -11718,7 +11718,10 @@ Cogit >> unlinkIfInvalidClassSend: annotation pc: mcpc ignored: superfluity [
+ 				[:targetMethod :sendTable|
+ 				 ((self annotationIsForUncheckedEntryPoint: annotation)
+ 				  or: [targetMethod cmType = CMMegamorphicIC]) ifFalse:
+-					[(objectMemory isValidClassTag: (backEnd inlineCacheTagAt: mcpc asInteger)) ifFalse:
++					["The forwarder of a becommed class keeps its hash, so it is still a valid class tag."
++					 tag := backEnd inlineCacheTagAt: mcpc asInteger.
++					 ((objectMemory isValidClassTag: tag)
++					  and: [(objectMemory isForwardedClassIndex: tag) not]) ifFalse:
+ 						[self unlinkSendAt: mcpc targetMethod: targetMethod sendTable: sendTable]]]]].
+ 
+ 	^0 "keep scanning"
+@@ -11829,7 +11832,8 @@ self enableCodeZoneWriteDuring:  [
+ 	freedPIC
+ 		ifTrue: [self unlinkSendsToFree]]
+ 	 flushingCacheWith: [ 
+-		codeModified ifTrue: "After possibly updating inline caches we need to flush the icache."
++		"unlinkSendsToFree resets codeModified, so a freed PIC can hide the sends unlinked before it."
++		(codeModified or: [freedPIC]) ifTrue: "After possibly updating inline caches we need to flush the icache."
+ 			[self flushICacheFrom: methodZoneBase asUnsignedInteger to: methodZone limitZony asUnsignedInteger] ].
+ ]
+ 
+diff --git a/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st b/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st
+index 2975cdff1..1344e2476 100644
+--- a/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st
++++ b/smalltalksrc/VMMaker/SimpleStackBasedCogit.class.st
+@@ -338,7 +338,7 @@ SimpleStackBasedCogit >> compileFullBlockFramelessEntry: numCopied [
+ 			sourceReg: ReceiverResultReg
+ 				destReg: Arg0Reg.
+ 	objectRepresentation
+-		genEnsureOopInRegNotForwarded: Arg0Reg scratchReg: TempReg updatingSlot: FullClosureReceiverIndex in: ReceiverResultReg.
++		genEnsureOopInRegNotForwarded: Arg0Reg scratchReg: TempReg updatingSlot: FullClosureReceiverIndex in: ReceiverResultReg inFrame: false.
+ 	self MoveR: Arg0Reg R: ReceiverResultReg.
+ ]
+ 
+@@ -384,7 +384,7 @@ SimpleStackBasedCogit >> compileFullBlockMethodFrameBuild: numCopied [
+ 			sourceReg: ClassReg
+ 				destReg: Arg0Reg.
+ 	objectRepresentation
+-		genEnsureOopInRegNotForwarded: Arg0Reg scratchReg: TempReg updatingSlot: FullClosureReceiverIndex in: ReceiverResultReg.
++		genEnsureOopInRegNotForwarded: Arg0Reg scratchReg: TempReg updatingSlot: FullClosureReceiverIndex in: ReceiverResultReg inFrame: true.
+ 	self MoveR: Arg0Reg R: ReceiverResultReg.
+ 
+ 	self PushR: ReceiverResultReg. "closure receiver"
+diff --git a/smalltalksrc/VMMaker/Spur32BitCoMemoryManager.class.st b/smalltalksrc/VMMaker/Spur32BitCoMemoryManager.class.st
+index 4823d693c..78c944132 100644
+--- a/smalltalksrc/VMMaker/Spur32BitCoMemoryManager.class.st
++++ b/smalltalksrc/VMMaker/Spur32BitCoMemoryManager.class.st
+@@ -137,7 +137,7 @@ Spur32BitCoMemoryManager >> isForwardedClassIndex: maybeClassIndex [
+ 	"A lenient tester of forwarded class indices for inline cache management in the Cogit."
+ 	<api>
+ 	| classTablePage entry |
+-	maybeClassIndex asUnsignedInteger >= self classTableRootSlots ifTrue:
++	maybeClassIndex asUnsignedInteger > self classIndexMask ifTrue:
+ 		[^false].
+ 	classTablePage := self fetchPointer: maybeClassIndex >> self classTableMajorIndexShift
+ 							ofObject: hiddenRootsObj.
+diff --git a/smalltalksrc/VMMaker/Spur64BitCoMemoryManager.class.st b/smalltalksrc/VMMaker/Spur64BitCoMemoryManager.class.st
+index 8ed9246f1..b3314b5d9 100644
+--- a/smalltalksrc/VMMaker/Spur64BitCoMemoryManager.class.st
++++ b/smalltalksrc/VMMaker/Spur64BitCoMemoryManager.class.st
+@@ -144,7 +144,7 @@ Spur64BitCoMemoryManager >> isForwardedClassIndex: maybeClassIndex [
+ 	"A lenient tester of forwarded class indices for inline cache management in the Cogit."
+ 	<api>
+ 	| classTablePage entry |
+-	maybeClassIndex asUnsignedInteger >= self classTableRootSlots ifTrue:
++	maybeClassIndex asUnsignedInteger > self classIndexMask ifTrue:
+ 		[^false].
+ 	classTablePage := self fetchPointer: maybeClassIndex >> self classTableMajorIndexShift
+ 							ofObject: hiddenRootsObj.
+diff --git a/smalltalksrc/VMMaker/StackInterpreter.class.st b/smalltalksrc/VMMaker/StackInterpreter.class.st
+index f9c6511db..e6b0c1881 100644
+--- a/smalltalksrc/VMMaker/StackInterpreter.class.st
++++ b/smalltalksrc/VMMaker/StackInterpreter.class.st
+@@ -6413,7 +6413,7 @@ StackInterpreter >> followForwardingPointersInStackZone: theBecomeEffectsFlags [
+ 	<var: #theIPPtr type: #usqInt>
+ 	<var: #callerFP type: #'char *'>
+ 	<var: #thePage type: #'StackPage *'>
+-	| theIPPtr |
++	| theIPPtr oldMethod theIP |
+ 	stackPage = 0 ifTrue: [ "the system must be snapshotting; nothing to do..."
+ 		self assert: stackPages mostRecentlyUsedPage isFree.
+ 		self cCode: [  ] inSmalltalk: [ stackPages allPagesFree ].
+@@ -6423,9 +6423,18 @@ StackInterpreter >> followForwardingPointersInStackZone: theBecomeEffectsFlags [
+ 
+ 	(theBecomeEffectsFlags anyMask: BecameCompiledMethodFlag) ifTrue: [
+ 		(objectMemory isForwarded: method) ifTrue: [
+-			theIPPtr := (self oopForPointer: instructionPointer) - method.
++			oldMethod := method.
+ 			method := objectMemory followForwarded: method.
+-			instructionPointer := self pointerForOop: method + theIPPtr ].
++			"instructionPointer points into method only while the interpreter runs it.
++			 When it runs a primitive for machine code, it is the machine code return pc.
++			 Test it against the old method: it is where the pc points, and a forwarder keeps
++			 the size of the object it was (the new method can be shorter after a become)."
++			theIP := self oopForPointer: instructionPointer.
++			(theIP >= oldMethod and: [
++				 theIP < (objectMemory addressAfter: oldMethod) ])
++				ifTrue: [
++					instructionPointer := self pointerForOop:
++						                      method + (theIP - oldMethod) ] ].
+ 		(objectMemory isOopForwarded: newMethod) ifTrue: [
+ 			newMethod := objectMemory followForwarded: newMethod ] ].
+ 
+diff --git a/smalltalksrc/VMMakerTests/VMFollowForwardingPointersInStackZoneTest.class.st b/smalltalksrc/VMMakerTests/VMFollowForwardingPointersInStackZoneTest.class.st
+new file mode 100644
+index 000000000..f413f1a17
+--- /dev/null
++++ b/smalltalksrc/VMMakerTests/VMFollowForwardingPointersInStackZoneTest.class.st
+@@ -0,0 +1,58 @@
++"
++I test followForwardingPointersInStackZone:, which follows the forwarders in the stack zone after a become.
++"
++Class {
++	#name : 'VMFollowForwardingPointersInStackZoneTest',
++	#superclass : 'VMPrimitiveCallAbstractTest',
++	#pools : [
++		'VMSpurObjectRepresentationConstants'
++	],
++	#category : 'VMMakerTests-JitTests',
++	#package : 'VMMakerTests',
++	#tag : 'JitTests'
++}
++
++{ #category : 'methods under test' }
++VMFollowForwardingPointersInStackZoneTest >> methodReturningNil [
++
++	^ nil
++]
++
++{ #category : 'tests' }
++VMFollowForwardingPointersInStackZoneTest >> testFollowingAMovedMethodKeepsAMachineCodeInstructionPointer [
++	"When the interpreter runs a primitive for machine code, instructionPointer is the machine
++	 code return pc, and method is the last method the interpreter ran. Moving that method
++	 must not move the pc."
++
++	| oldMethod newMethod machineCodePC |
++	self createBaseFrame.
++	oldMethod := self createMethodOopFromHostMethod: (self findMethod: #methodReturningNil).
++	newMethod := self createMethodOopFromHostMethod: (self findMethod: #methodReturningNil).
++	machineCodePC := cogit methodZoneBase + 16r40.
++	interpreter method: oldMethod.
++	interpreter instructionPointer: machineCodePC.
++	memory forward: oldMethod to: newMethod.
++
++	interpreter followForwardingPointersInStackZone: BecameCompiledMethodFlag.
++
++	self assert: interpreter method equals: newMethod.
++	self assert: interpreter instructionPointer equals: machineCodePC
++]
++
++{ #category : 'tests' }
++VMFollowForwardingPointersInStackZoneTest >> testFollowingAMovedMethodMovesABytecodeInstructionPointer [
++
++	| oldMethod newMethod offset |
++	self createBaseFrame.
++	oldMethod := self createMethodOopFromHostMethod: (self findMethod: #methodReturningNil).
++	newMethod := self createMethodOopFromHostMethod: (self findMethod: #methodReturningNil).
++	offset := (memory lastPointerOf: oldMethod) + 1.
++	interpreter method: oldMethod.
++	interpreter instructionPointer: oldMethod + offset.
++	memory forward: oldMethod to: newMethod.
++
++	interpreter followForwardingPointersInStackZone: BecameCompiledMethodFlag.
++
++	self assert: interpreter method equals: newMethod.
++	self assert: interpreter instructionPointer equals: newMethod + offset
++]
+diff --git a/smalltalksrc/VMMakerTests/VMJittedGeneralPrimitiveTest.class.st b/smalltalksrc/VMMakerTests/VMJittedGeneralPrimitiveTest.class.st
+index d647fb061..b20c1f954 100644
+--- a/smalltalksrc/VMMakerTests/VMJittedGeneralPrimitiveTest.class.st
++++ b/smalltalksrc/VMMakerTests/VMJittedGeneralPrimitiveTest.class.st
+@@ -1188,6 +1188,25 @@ VMJittedGeneralPrimitiveTest >> testPrimitiveDivideFailsWhenArgumentIsNotSmallIn
+ 	self runFrom: primitiveAddress until: endInstruction address.
+ ]
+ 
++{ #category : 'tests - primitiveDivide' }
++VMJittedGeneralPrimitiveTest >> testPrimitiveDivideFailsWithZeroDividedByZero [
++	
++	| endInstruction primitiveAddress |
++	"An inexact division fails anyway, so only zero divided by zero needs the check of the divisor.
++	 Some processors, ARMv8 among them, answer 0 and a remainder of 0 instead of trapping"
++	
++	cogit receiverTags: memory smallIntegerTag.
++	
++	primitiveAddress := self compile: [ 
++		cogit objectRepresentation genPrimitiveDivide.
++		"If the primitive fails it continues, so we need to have an instruction to detect the end"
++		endInstruction := cogit Stop ].
++
++	self prepareStackForSendReceiver: (memory integerObjectOf: 0) arguments: { memory integerObjectOf: 0 }.
++	
++	self runFrom: primitiveAddress until: endInstruction address.
++]
++
+ { #category : 'tests - primitiveDivide' }
+ VMJittedGeneralPrimitiveTest >> testPrimitiveDivideFailsWithZeroDivision [
+ 	
+@@ -1712,6 +1731,23 @@ VMJittedGeneralPrimitiveTest >> testPrimitiveLessThanReturnsABooleanWhenNegative
+ 	self assert: self machineSimulator receiverRegisterValue equals: (memory falseObject).
+ ]
+ 
++{ #category : 'tests - primitiveMod' }
++VMJittedGeneralPrimitiveTest >> testPrimitiveModFailsWithZeroModuloZero [
++	
++	| endInstruction primitiveAddress |
++	
++	cogit receiverTags: memory smallIntegerTag.
++	
++	primitiveAddress := self compile: [ 
++		cogit objectRepresentation genPrimitiveMod.
++		"If the primitive fails it continues, so we need to have an instruction to detect the end"
++		endInstruction := cogit Stop ].
++
++	self prepareStackForSendReceiver: (memory integerObjectOf: 0) arguments: { memory integerObjectOf: 0 }.
++	
++	self runFrom: primitiveAddress until: endInstruction address.
++]
++
+ { #category : 'tests - primitiveMultiply' }
+ VMJittedGeneralPrimitiveTest >> testPrimitiveMultiplyDoesNotCompileIfReceiverTagIsNotSmallInteger [
+ 	
+diff --git a/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitBytecodeTest.class.st b/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitBytecodeTest.class.st
+index c43441d88..7ebb45e3c 100644
+--- a/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitBytecodeTest.class.st
++++ b/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitBytecodeTest.class.st
+@@ -138,6 +138,37 @@ VMSimpleStackBasedCogitBytecodeTest >> testExtendedPushPushesVariableType: type
+ 	self assert: self popAddress equals: memory falseObject
+ ]
+ 
++{ #category : 'tests - blocks' }
++VMSimpleStackBasedCogitBytecodeTest >> testFramelessBlockWithForwardedReceiverReturnsToCaller [
++	"The block is [ a ], where a is the first instance variable of the receiver.
++	The entry of the block follows the forwarder, and calls a trampoline to do it."
++
++	| receiver newReceiver closure stackPointerBeforeCall |
++	cogit objectRepresentation ceStoreCheckContextReceiverTrampoline:
++		(self compileTrampoline: [ cogit RetN: 0 ] named: #ceStoreCheckContextReceiverTrampoline).
++
++	receiver := self newObjectWithSlots: 1.
++	newReceiver := self newObjectWithSlots: 1.
++	memory storePointer: 0 ofObject: newReceiver withValue: memory falseObject.
++	closure := self newObjectWithSlots: FullClosureFirstCopiedValueIndex.
++	memory storePointer: FullClosureReceiverIndex ofObject: closure withValue: receiver.
++	memory forward: receiver to: newReceiver.
++
++	stackPointerBeforeCall := self stackPointerRegisterValue.
++	self createFramelessCallFrom: callerAddress receiver: closure arguments: #(  ).
++	cogit inBlock: InFullBlock.
++	cogit byte0: 0. "push the first instance variable"
++	self compile: [
++		cogit compileFullBlockFramelessEntry: 0.
++		cogit genPushReceiverVariableBytecode.
++		cogit genReturnTopFromBlock ].
++	self runUntilReturn.
++
++	self assert: machineSimulator instructionPointerRegisterValue equals: callerAddress.
++	self assert: self returnValue equals: memory falseObject.
++	self assert: self stackPointerRegisterValue equals: stackPointerBeforeCall
++]
++
+ { #category : 'tests - jumps' }
+ VMSimpleStackBasedCogitBytecodeTest >> testJumpForwardJumpsOverAnInstruction [
+ 
+diff --git a/smalltalksrc/VMMakerTests/VMUnlinkBecommedClassSendsTest.class.st b/smalltalksrc/VMMakerTests/VMUnlinkBecommedClassSendsTest.class.st
+new file mode 100644
+index 000000000..bff4d055e
+--- /dev/null
++++ b/smalltalksrc/VMMakerTests/VMUnlinkBecommedClassSendsTest.class.st
+@@ -0,0 +1,191 @@
++"
++I test Cogit>>unlinkSendsLinkedForInvalidClasses, the walk of the method zone after a class became another one.
++
++A send linked to the class that was replaced must be unlinked: its instances now belong to the new class and keep the same class index, so the send would go on running the method of the old class.
++"
++Class {
++	#name : 'VMUnlinkBecommedClassSendsTest',
++	#superclass : 'VMPrimitiveCallAbstractTest',
++	#pools : [
++		'CogMethodConstants'
++	],
++	#category : 'VMMakerTests-JitTests',
++	#package : 'VMMakerTests',
++	#tag : 'JitTests'
++}
++
++{ #category : 'helpers' }
++VMUnlinkBecommedClassSendsTest >> assertBecomeUnlinksTheSendLinkedToAClassAtIndex: aClassIndex [
++
++	| class sendSite |
++	class := self newClassAtIndex: aClassIndex.
++	sendSite := self linkedSendTo: class.
++
++	self becomeClass: class.
++
++	self assert: (self targetOfSend: sendSite) equals: sendTrampolineAddress
++]
++
++{ #category : 'helpers' }
++VMUnlinkBecommedClassSendsTest >> becomeClass: aClass [
++
++	self becomeClasses: { aClass }
++]
++
++{ #category : 'helpers' }
++VMUnlinkBecommedClassSendsTest >> becomeClasses: classes [
++	"Replace the classes as a class redefinition does: each new class takes the hash of the old one"
++
++	| newClasses |
++	newClasses := classes collect: [ :each | self newClassInOldSpaceWithSlots: 0 instSpec: memory nonIndexablePointerFormat ].
++	self
++		assert: (memory
++				 become: (memory newArrayWith: classes)
++				 with: (memory newArrayWith: newClasses)
++				 twoWay: false
++				 copyHash: true)
++		equals: PrimNoErr
++]
++
++{ #category : 'helpers' }
++VMUnlinkBecommedClassSendsTest >> largeClassIndex [
++	"A class index as large as the number of pages of the class table, as most classes of an image have.
++	It is the first index of a page."
++
++	^ memory classTableRootSlots
++]
++
++{ #category : 'helpers' }
++VMUnlinkBecommedClassSendsTest >> linkedSendTo: aClass [
++	"Answer the return address of a send that is linked to a method for the instances of aClass"
++
++	| sendingMethod targetMethod sendSite |
++	sendingMethod := self jitMethod: (self findMethod: #methodWithSend).
++	targetMethod := self
++		jitMethod: (self findMethod: #methodReturningNil)
++		selector: (memory fetchPointer: 1 ofObject: sendingMethod methodObject).
++	cogit sendSitesIn: sendingMethod do: [ :annotation :pc | sendSite := pc ].
++	cogit
++		linkSendAt: sendSite
++		in: sendingMethod
++		to: targetMethod
++		offset: cogit entryOffset
++		receiver: (self newObjectWithSlots: 0 classIndex: (memory rawHashBitsOf: aClass)).
++	self assert: (self targetOfSend: sendSite) equals: targetMethod asInteger + cogit entryOffset.
++	^ sendSite
++]
++
++{ #category : 'helpers' }
++VMUnlinkBecommedClassSendsTest >> newClassAtIndex: aClassIndex [
++
++	| newClass |
++	newClass := self newClassInOldSpaceWithSlots: 0 instSpec: memory nonIndexablePointerFormat.
++	memory classTableIndex: aClassIndex.
++	self assert: (memory ensureBehaviorHash: newClass) equals: aClassIndex.
++	^ newClass
++]
++
++{ #category : 'helpers' }
++VMUnlinkBecommedClassSendsTest >> newPICWithACaseFor: aClass [
++
++	| selector |
++	selector := self newOldSpaceObjectWithSlots: 0.
++	^ cogit
++		  cogPICSelector: selector
++		  numArgs: 0
++		  Case0Method: (self jitMethod: (self findMethod: #methodReturningNil) selector: selector)
++		  Case1Method: (self createMethodOopFromHostMethod: (self findMethod: #methodReturningNil))
++		  tag: (memory rawHashBitsOf: aClass)
++		  isMNUCase: false
++]
++
++{ #category : 'helpers' }
++VMUnlinkBecommedClassSendsTest >> runMethodWithSendAt: aSendSite receiver: aReceiver until: anAddress [
++
++	self prepareStackForSendReceiver: aReceiver.
++	self runFrom: (cogit methodZone methodFor: aSendSite) address + cogit noCheckEntryOffset until: anAddress.
++	self assert: machineSimulator instructionPointerRegisterValue equals: anAddress
++]
++
++{ #category : 'running' }
++VMUnlinkBecommedClassSendsTest >> setUp [
++
++	super setUp.
++	"To unlink a send, the 64-bit Cogit looks for its selector there first"
++	self initializeSpecialSelectors.
++	self useClassTablePagesBeforeLargeClassIndex
++]
++
++{ #category : 'helpers' }
++VMUnlinkBecommedClassSendsTest >> targetOfSend: aSendSite [
++
++	^ cogit backend callTargetFromReturnAddress: aSendSite
++]
++
++{ #category : 'tests' }
++VMUnlinkBecommedClassSendsTest >> testBecomeFreesThePICWithACaseForTheClassWithALargeIndex [
++
++	| class pic |
++	class := self newClassAtIndex: self largeClassIndex.
++	pic := self newPICWithACaseFor: class.
++	self assert: pic cmType equals: CMPolymorphicIC.
++
++	self becomeClass: class.
++
++	self assert: pic cmType equals: CMFree
++]
++
++{ #category : 'tests' }
++VMUnlinkBecommedClassSendsTest >> testBecomeKeepsTheSendLinkedToAnotherClass [
++
++	| class otherClass sendSite target |
++	class := self newClassAtIndex: self largeClassIndex.
++	otherClass := self newClassAtIndex: self largeClassIndex + 1.
++	sendSite := self linkedSendTo: otherClass.
++	target := self targetOfSend: sendSite.
++
++	self becomeClass: class.
++
++	self assert: (self targetOfSend: sendSite) equals: target
++]
++
++{ #category : 'tests' }
++VMUnlinkBecommedClassSendsTest >> testBecomeThatAlsoFreesAPICFlushesTheUnlinkedSend [
++	"The processor keeps the call it has run until the instruction cache is flushed.
++	No send is linked to the PIC, so only the send to the first class is unlinked."
++
++	| class otherClass receiver sendSite pic |
++	class := self newClassAtIndex: self largeClassIndex.
++	otherClass := self newClassAtIndex: self largeClassIndex + 1.
++	receiver := self newObjectWithSlots: 0 classIndex: self largeClassIndex.
++	sendSite := self linkedSendTo: class.
++	pic := self newPICWithACaseFor: otherClass.
++	self runMethodWithSendAt: sendSite receiver: receiver until: (self targetOfSend: sendSite).
++
++	self becomeClasses: {
++			class.
++			otherClass }.
++
++	self assert: pic cmType equals: CMFree.
++	self runMethodWithSendAt: sendSite receiver: receiver until: sendTrampolineAddress
++]
++
++{ #category : 'tests' }
++VMUnlinkBecommedClassSendsTest >> testBecomeUnlinksTheSendLinkedToTheClass [
++
++	self assertBecomeUnlinksTheSendLinkedToAClassAtIndex: memory classTablePageSize + 1
++]
++
++{ #category : 'tests' }
++VMUnlinkBecommedClassSendsTest >> testBecomeUnlinksTheSendLinkedToTheClassWithALargeIndex [
++
++	self assertBecomeUnlinksTheSendLinkedToAClassAtIndex: self largeClassIndex
++]
++
++{ #category : 'helpers' }
++VMUnlinkBecommedClassSendsTest >> useClassTablePagesBeforeLargeClassIndex [
++	"The memory expects that no page of the class table is empty before the last one in use"
++
++	memory classTablePageSize to: self largeClassIndex - 1 by: memory classTablePageSize do: [ :firstIndexOfPage |
++	self newClassAtIndex: firstIndexOfPage ]
++]
