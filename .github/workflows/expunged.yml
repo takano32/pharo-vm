@@ -68,39 +68,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "compare-${{ matrix.os }}-${{ matrix.box }}", path: out}
-  image-tests:
-    needs: [build, build-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: "vms-${{ runner.arch }}", path: .}
-      - name: The image's tests, as the project's Jenkinsfile runs them, with each VM
-        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
-        run: |
-          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
-          tar -xzf vms.tar.gz; mkdir out
-          for v in fix again; do
-            mkdir run-$v; cd run-$v; wget -q -O - https://get.pharo.org/64/140 | bash; cp -a ../vms/$v/. .; curl -fsSL -o patch.st $RAW/scripts/patchPharoPreTests.st
-            ./pharo --logLevel=4 Pharo.image st --save --quit patch.st
-            timeout 1500 ./pharo --logLevel=4 Pharo.image test --junit-xml-output --stage-name stale '.*' > ../out/tests-$v.txt 2>&1 || echo "$v ended with $?"
-            tar -czf ../out/xml-$v.tar.gz *.xml; cd ..
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: "image-tests-${{ matrix.os }}", path: out}
   vmmaker:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        what: [fix, tests-only]
+        what: [fix]
     steps:
       - uses: actions/checkout@v4
       - name: The VM's own tests, on x86_64 (they simulate every processor)

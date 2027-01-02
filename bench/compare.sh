@@ -25,7 +25,7 @@ for a in again fix; do
   mv "$W/image" "$W/p15"; mv "$W/p14" "$W/image"; run $a "$OUT/stale-smoke-tests:$a-1" stale-smoke-tests; mv "$W/image" "$W/p14"; mv "$W/p15" "$W/image"
 done
 tail -n 20 "$OUT"/stale-*.log
-for r in $(seq "${ROUNDS:-16}"); do
-  for a in $(shuf -e again fix); do run $a "$OUT/collect:$a-$r" collect; run $a "$OUT/nine:$a-$r" nine; done
+for r in $(seq "${ROUNDS:-30}"); do
+  for a in $(shuf -e again fix); do run $a "$OUT/collect:$a-$r" collect; [ $r -gt 8 ] || run $a "$OUT/nine:$a-$r" nine; done
 done
 rm -rf "$OUT/maps"; cd "$OUT"; tar -czf samples.tar.gz *.samples; rm -f *.samples; for f in *:*; do mv "$f" "${f/:/@}"; done
