@@ -30,7 +30,7 @@ dumpMap := [ :name | | constituents path |
 			1 to: constituents size - 1 by: 2 do: [ :i | | what label |
 				what := constituents at: i.
 				label := (what isKindOf: CompiledCode)
-					ifTrue: [ what methodClass name , '>>' , what selector ]
+					ifTrue: [ (what methodClass ifNil: [ '(no class)' ] ifNotNil: [ :class | class name ]) , '>>' , (what selector ifNil: [ '(no selector)' ]) ]
 					ifFalse: [ what printString ].
 				map nextPutAll: ('at ' , ((constituents at: i + 1) printStringRadix: 16) , ' ' , label , String lf) asByteArray ] ] ].
 	out nextPutAll: 'MAP ' , name , ' ' , path; lf; flush ].
