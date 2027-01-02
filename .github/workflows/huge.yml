@@ -1,109 +1,47 @@
 name: Huge pages
-# The VM built the way the project's Jenkinsfile builds it, as it is and asking for huge pages for the heap: timed,
-# weighed and tested on many runners (huge.py).  Measurements only; nothing here is meant to be merged.
+# The VMs that the run BUILT_IN of this workflow built (commit 713141e; that run also timed them): the image's tests,
+# and the start of a Pharo 14 image.  Measurements only; nothing here is meant to be merged.
 on: [push]
-permissions: {contents: read}
+permissions: {contents: read, actions: read}
+env: {BUILT_IN: '53253247856'}
 jobs:
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build the VMs in the project's docker image
-        run: |
-          curl -fsSL -o Dockerfile https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a/docker/ubuntu-amd64/Dockerfile
-          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
-          mkdir -p work vms && chmod 777 work vms
-          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh /work /vms
-          tar -czf vms.tar.gz vms
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: vms-x86_64, path: vms.tar.gz}
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with: {name: logs-x86_64, path: vms/*.log}
-  build-arm:
-    needs: build
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: vms-x86_64, path: x86}
-      - name: Build the VMs in the project's docker image, from the C generated on x86_64
-        run: |
-          curl -fsSL -o Dockerfile https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a/docker/ubuntu-arm64/Dockerfile
-          sed -i 's|^FROM arm64v8/ubuntu as|FROM arm64v8/ubuntu:22.04 as|' Dockerfile      # the newest Ubuntu would not run on the 22.04 runners
-          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
-          tar -C x86 -xzf x86/vms.tar.gz vms/generated.tar.gz
-          mkdir -p work vms && chmod 777 work vms
-          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh /work /vms /here/x86/vms/generated.tar.gz
-          tar -czf vms.tar.gz vms
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: vms-aarch64, path: vms.tar.gz}
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with: {name: logs-aarch64, path: vms/*.log}
-  measure:
-    needs: build
+  image14:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-22.04]
-        box: [1, 2, 3, 4, 5, 6]
-        parts: ['ab,start,rss']
-        include:
-          - {os: ubuntu-24.04, box: 21, parts: 'start,rss,modes'}
-          - {os: ubuntu-24.04, box: 22, parts: 'start,rss,modes'}
-          - {os: ubuntu-24.04, box: 23, parts: 'grow,limits,frag'}
-          - {os: ubuntu-24.04, box: 24, parts: 'grow,limits,frag'}
-          - {os: ubuntu-24.04, box: 25, parts: 'live'}
-    steps: &steps
+        os: [ubuntu-24.04, ubuntu-22.04, ubuntu-24.04-arm, ubuntu-22.04-arm]
+        box: [31, 32]
+    steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {name: "vms-${{ startsWith(runner.arch, 'ARM') && 'aarch64' || 'x86_64' }}", path: .}
+        with: {name: "vms-${{ startsWith(runner.arch, 'ARM') && 'aarch64' || 'x86_64' }}", path: ., run-id: '${{ env.BUILT_IN }}', github-token: '${{ github.token }}'}
       - name: Measure
-        env: {SURVEY_SEED: "${{ matrix.box }}", HUGE_PARTS: "${{ matrix.parts }}"}
+        env: {SURVEY_SEED: "${{ matrix.box }}", HUGE_PARTS: image14}
         run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3
           tar -xzf vms.tar.gz
           SURVEY_OUT="$PWD/out" SURVEY_VMS="$PWD/vms" python3 huge.py
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "huge-${{ matrix.os }}-${{ matrix.box }}", path: out}
-  measure-arm:
-    needs: build-arm
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04-arm, ubuntu-22.04-arm]
-        box: [1, 2, 3]
-        parts: ['ab,start,rss']
-        include:
-          - {os: ubuntu-24.04-arm, box: 21, parts: 'start,rss,modes'}
-          - {os: ubuntu-24.04-arm, box: 23, parts: 'grow,limits,frag'}
-          - {os: ubuntu-24.04-arm, box: 25, parts: 'live'}
-    steps: *steps
   tests:
-    needs: [build, build-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04]
         vm: [up, huge]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {name: "vms-${{ startsWith(runner.arch, 'ARM') && 'aarch64' || 'x86_64' }}", path: .}
+        with: {name: "vms-${{ startsWith(runner.arch, 'ARM') && 'aarch64' || 'x86_64' }}", path: ., run-id: '${{ env.BUILT_IN }}', github-token: '${{ github.token }}'}
       - name: The image's tests, as the project's Jenkinsfile runs them
         env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
         run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3
           tar -xzf vms.tar.gz; mkdir runTests; cd runTests
           wget -q -O - https://get.pharo.org/64/140 | bash
           cp -a ../vms/${{ matrix.vm }}/. .
@@ -115,17 +53,3 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "tests-${{ matrix.os }}-${{ matrix.vm }}", path: tests.tar.gz}
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: sh bench/other-systems.sh osx
-  freebsd:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: vmactions/freebsd-vm@v1
-        with:
-          prepare: pkg install -y git
-          run: sh bench/other-systems.sh unix
