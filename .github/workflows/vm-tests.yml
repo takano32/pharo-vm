@@ -1,6 +1,6 @@
 name: The VM's own tests
 # Measurements only; nothing here is meant to be merged.
-on: [push]
+on: [workflow_dispatch]   # it ran as 53260887502
 permissions: {contents: read}
 jobs:
   vm-tests:

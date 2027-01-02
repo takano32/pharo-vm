@@ -1,0 +1,59 @@
+name: Time the calls of primitives with pull request 1288
+# On aarch64, a send to a selector that many classes implement goes through C every time; pull request 1288 repairs
+# that.  The same two VMs on top of it.  Measurements only; nothing here is meant to be merged.
+on: [push]
+permissions: {contents: read, actions: read}
+env:
+  UP_C: '53253247856'
+  BUILT_IN: '53258317519'
+  RAW: https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm]
+        base: [mega, prim-mega]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-x86_64, path: given, run-id: '${{ env.UP_C }}', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {name: generated-prim, path: given, run-id: '${{ env.BUILT_IN }}', github-token: '${{ github.token }}'}
+      - name: Build one VM at four places in the project's docker image
+        run: |
+          image=ubuntu-amd64; [ "$(uname -m)" != aarch64 ] || image=ubuntu-arm64
+          curl -fsSL -o Dockerfile $RAW/docker/$image/Dockerfile
+          sed -i 's|^FROM arm64v8/ubuntu as|FROM arm64v8/ubuntu:22.04 as|' Dockerfile
+          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
+          tar -C given -xzf given/vms.tar.gz vms/generated.tar.gz
+          mkdir -p work vms && chmod 777 work vms; b=${{ matrix.base }}
+          docker run --rm -e VARIANTS="$b-at0 $b-at16 $b-at32 $b-at48" -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh build /work /vms /here/given/vms/generated.tar.gz /here/given/generated-prim.tar.gz
+          tar -czf vms-$b.tar.gz vms
+      - uses: actions/upload-artifact@v4
+        with: {name: "vms-${{ matrix.os }}-${{ matrix.base }}", path: "vms-${{ matrix.base }}.tar.gz"}
+  measure:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm]
+        set: [mega]
+        box: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {pattern: "vms-${{ matrix.os }}-[!a]*", path: ., merge-multiple: true}
+      - name: Measure
+        env: {SURVEY_SEED: "${{ matrix.box }}", PRIM_SET: "${{ matrix.set }}", PRIM_PARTS: "calls,ab"}
+        run: |
+          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
+          for z in vms-*.tar.gz; do tar -xzf $z; done
+          SURVEY_OUT="$PWD/out" SURVEY_VMS="$PWD/vms" python3 prim.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "prim-${{ matrix.set }}-${{ matrix.os }}-${{ matrix.box }}", path: out}

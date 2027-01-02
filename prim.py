@@ -5,12 +5,13 @@ each built with its machine code at four places (vm/build.sh), with the helpers 
   start   how long `eval 1` takes, launch to exit
   calls   calls.st, every VM twelve times, in random order
   profile profile.st once with every VM: which primitive the VM's own profiler names
-PRIM_SET picks the VMs: plain (up, prim), or inline (the same two with pharo-vm's pull request 1291)."""
+PRIM_SET picks the VMs: plain (up, prim), inline (the same two with pharo-vm's
+pull request 1291) or mega (with 1288)."""
 import os, random, subprocess, sys, time
 import survey as S
 from survey import sh, OUT, W, VMS, SEED
 ROUNDS = int(os.environ.get("SURVEY_ROUNDS", "8")); MINUTES = float(os.environ.get("PRIM_MINUTES", "75"))
-BASES = {"plain": ("up", "prim"), "inline": ("inline", "prim-inline")}[os.environ.get("PRIM_SET", "plain")]
+BASES = {"plain": ("up", "prim"), "inline": ("inline", "prim-inline"), "mega": ("mega", "prim-mega")}[os.environ.get("PRIM_SET", "plain")]
 # u0..u48: without the change, v0..v48: with it
 LABELS = {f"{l}{n}": f"{v}-at{n}" for l, v in zip("uv", BASES) for n in (0, 16, 32, 48)}
 IMAGES = {"15": "image", "small": "small"}

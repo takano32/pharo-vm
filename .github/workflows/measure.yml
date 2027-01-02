@@ -1,7 +1,7 @@
 name: Time the calls of primitives
 # On aarch64 the run 53260122802 has nine.st, more.st and bundle.st, so here only calls.st runs there.
 # The VMs come from the run BUILT_IN (commit 67fdde3).  Measurements only; nothing here is meant to be merged.
-on: [push]
+on: [workflow_dispatch]   # it ran as 53260887505
 permissions: {contents: read, actions: read}
 env: {BUILT_IN: '53258317519'}
 jobs:
