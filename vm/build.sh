@@ -7,8 +7,8 @@
 # Runs inside the docker image.
 #   build.sh generate <work dir> <out dir> <patch>      generate the C with a patch: <out dir>/generated-<patch>.tar.gz
 #   build.sh build <work dir> <out dir> <dir of the archives of generated C>
-# Only Cogit's C comes from a patched archive: the changes touch nothing else, and the generator does not choose the
-# same C types twice for the interpreter.  Every VM goes to <out dir>/<name>/: run <name>/pharo.
+# Of fix only Cogit's C is used: the change touches nothing else, and the generator does not choose the same C types
+# twice for the interpreter.  Every VM goes to <out dir>/<name>/: run <name>/pharo.
 set -eu
 BASE=bba6d0ed7873651cb4e911626de82dc11e96e71a
 HERE=$(cd "$(dirname "$0")" && pwd); WHAT=$1; WORK=$2; OUT=$3; mkdir -p "$WORK" "$OUT" "$WORK/home"; export HOME=$WORK/home
@@ -34,9 +34,11 @@ if [ $WHAT = generate ]; then
 fi
 GIVEN=$4; mkdir -p "$WORK/g-up"; tar -C "$WORK/g-up" -xzf "$GIVEN/vms/generated.tar.gz"
 for v in up fix walk both; do
-  if [ $v != up ]; then
+  case $v in
+  walk|both) mkdir "$WORK/g-$v"; tar -C "$WORK/g-$v" -xzf "$GIVEN/generated-$v.tar.gz";;   # these export a function of the interpreter
+  fix)
     cp -r "$WORK/g-up" "$WORK/g-$v"; mkdir "$WORK/p-$v"; tar -C "$WORK/p-$v" -xzf "$GIVEN/generated-$v.tar.gz"
-    cp "$WORK/p-$v"/generated/64/vm/src/cogit*.c "$WORK/g-$v/generated/64/vm/src/"; cp "$WORK/p-$v"/generated/64/vm/include/cogit.h "$WORK/g-$v/generated/64/vm/include/"
-  fi
+    cp "$WORK/p-$v"/generated/64/vm/src/cogit*.c "$WORK/g-$v/generated/64/vm/src/"; cp "$WORK/p-$v"/generated/64/vm/include/cogit.h "$WORK/g-$v/generated/64/vm/include/";;
+  esac
   source_of $v; make_it $v -DGENERATE_SOURCES=FALSE -DGENERATED_SOURCE_DIR="$WORK/g-$v"
 done

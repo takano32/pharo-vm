@@ -1,33 +1,80 @@
-name: The VM's own tests on aarch64
-# The VM's own tests on aarch64, as the project has the VM and with vm/fix.patch, with the VMs and the images that the
-# run GIVEN built.  The commits before this one have the workflow that builds and compares the VMs.
-# Measurements only; nothing here is meant to be merged.
+name: Flush only the code that was rewritten
+# The VM for aarch64 as the project has it and with the patches in vm/ (see vm/build.sh): how much instruction cache each flushes, how long
+# the same work takes, the VM's own tests and the image's tests.  Measurements only; nothing here is meant to be merged.
+# The generated C comes from earlier runs: of the VM as the project has it from UP_C (another branch of this
+# repository), with fix.patch from FIX_C (which has only got other tests since).  With walk.patch and both.patch it comes
+# from BOTH_C, which also has the VM's own tests for both.  The run 53263667220 has the VM's and the image's tests for up and fix.
 on: [push]
 permissions: {contents: read, actions: read}
 env:
-  GIVEN: '53263667220'
+  UP_C: '53253247856'
+  FIX_C: '53261653662'
+  BOTH_C: '53265703177'
+  RAW: https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a
 jobs:
-  vm-tests-arm:
+  build:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        what: [up, fix]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {name: vms-aarch64, path: ., run-id: '${{ env.GIVEN }}', github-token: '${{ github.token }}'}
+        with: {name: vms-x86_64, path: given, run-id: '${{ env.UP_C }}', github-token: '${{ github.token }}'}
       - uses: actions/download-artifact@v4
-        with: {name: "image-${{ matrix.what }}", path: ., run-id: '${{ env.GIVEN }}', github-token: '${{ github.token }}'}
-      - name: The VM's own tests, run by the VM of the same kind
-        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
+        with: {name: generated-fix, path: given, run-id: '${{ env.FIX_C }}', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'generated-*', path: given, merge-multiple: true, run-id: '${{ env.BOTH_C }}', github-token: '${{ github.token }}'}
+      - name: Build the VMs in the project's docker image
         run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends cmake gcc g++
-          tar -xzf vms.tar.gz; mkdir vmmaker results; tar -C vmmaker -xzf image.tar.gz; bash vm/image.sh libraries libs; cp libs/*.so vmmaker/
-          cd vmmaker; d=$PWD/../vms/${{ matrix.what }}/lib; export LD_LIBRARY_PATH=$PWD:$d SQUEAK_PLUGINS=$d
-          for p in VMMakerTests Slang-Tests; do timeout 7200 $d/pharo --headless --logLevel=4 VMMaker.image --no-default-preferences test --junit-xml-output $p > ../results/$p.txt 2>&1 || echo "$p ended with $?"; tail -n 3 ../results/$p.txt | cut -c1-300; done
-          tar -czf ../results/xml.tar.gz *.xml
+          curl -fsSL -o Dockerfile $RAW/docker/ubuntu-arm64/Dockerfile
+          sed -i 's|^FROM arm64v8/ubuntu as|FROM arm64v8/ubuntu:22.04 as|' Dockerfile
+          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
+          tar -C given -xzf given/vms.tar.gz vms/generated.tar.gz
+          mkdir -p work vms && chmod 777 work vms
+          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh build /work /vms /here/given
+          tar -czf vms.tar.gz vms
+      - uses: actions/upload-artifact@v4
+        with: {name: vms-aarch64, path: vms.tar.gz}
+  compare:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm]   # the libraries in the package want a newer C library than 22.04 has
+        box: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-aarch64, path: .}
+      - run: tar -xzf vms.tar.gz && bash bench/compare.sh vms out
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "vm-tests-arm-${{ matrix.what }}", path: results}
+        with: {name: "compare-${{ matrix.os }}-${{ matrix.box }}", path: out}
+  image-tests:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        vm: [both]
+        round: [1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-aarch64, path: .}
+      - name: The image's tests, as the project's Jenkinsfile runs them
+        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
+        run: |
+          tar -xzf vms.tar.gz; mkdir runTests; cd runTests
+          wget -q -O - https://get.pharo.org/64/140 | bash
+          cp -a ../vms/${{ matrix.vm }}/. .
+          curl -fsSL -o patch.st $RAW/scripts/patchPharoPreTests.st
+          ./pharo --logLevel=4 Pharo.image st --save --quit patch.st
+          timeout 3600 ./pharo --logLevel=4 Pharo.image test --junit-xml-output --stage-name flush '.*' > ../tests.txt 2>&1 || echo "ended with $?"
+          tail -5 ../tests.txt
+          tar -czf ../tests.tar.gz *.xml ../tests.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "tests-${{ matrix.vm }}-${{ matrix.round }}", path: tests.tar.gz}
