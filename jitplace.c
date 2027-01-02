@@ -19,6 +19,8 @@
  *   JITPLACE_BEAT_US=2000   like the VM's heartbeat: every so often the loop finds the stack limit changed and calls out
  *   JITPLACE_SLED=1         that call-out also runs through 2048 other 32-byte blocks of code (empties the cache of decoded instructions)
  *   JITPLACE_NOHUGE=1       ask for 4 KB pages under the code
+ *   JITPLACE_JCC=1          use the copies padded so that no jump of the pass crosses or ends on a 32-byte boundary
+ *                           (what an assembler does for Intel's JCC erratum); =2 pads only the callee, =3 only the loop
  *   JITPLACE_CPU=n          the processor to stay on (default 0; -1: anywhere)
  */
 #define _GNU_SOURCE
@@ -125,9 +127,9 @@ long calib_rot(long n);
 static double now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t); return t.tv_sec * 1e9 + t.tv_nsec; }
 static double cycle_ns;                  /* from calib */
 
-struct loop { const char *name; const unsigned char *code; int size, call, head, check; } LOOPS[] = {
-    {"compiled", COMPILED, sizeof COMPILED, COMPILED_CALL, COMPILED_HEAD, COMPILED_CHECK},
-    {"empty", EMPTY, sizeof EMPTY, EMPTY_CALL, EMPTY_HEAD, EMPTY_CHECK}};
+struct loop { const char *name; const unsigned char *code; int size, call, head, check; const unsigned char (*jcc)[JCC_MAX]; const int (*jcc_at)[5]; } LOOPS[] = {
+    {"compiled", COMPILED, sizeof COMPILED, COMPILED_CALL, COMPILED_HEAD, COMPILED_CHECK, COMPILED_JCC, COMPILED_JCC_AT},
+    {"empty", EMPTY, sizeof EMPTY, EMPTY_CALL, EMPTY_HEAD, EMPTY_CHECK, EMPTY_JCC, EMPTY_JCC_AT}};
 static struct loop *loop_named(const char *n) { for (unsigned i = 0; i < 2; i++) if (!strcmp(n, LOOPS[i].name)) return &LOOPS[i]; fprintf(stderr, "no loop %s\n", n); exit(2); }
 
 #define STUB_AT 0x1000UL               /* what the loop calls when the stack limit has changed: puts it back, answers */
@@ -141,18 +143,21 @@ static void stubs(void) {
     *p = 0xc3;
     for (int i = 0; i < 2048; i++) { unsigned char *w = zone + SLED_AT + 32 * i; if (i < 2047) { w[0] = 0xeb; w[1] = 30; } else w[0] = 0xc3; }
 }
-static unsigned char *cur_loop, *cur_callee; static int cur_loop_size, cur_head, cur_check;
+static unsigned char *cur_loop, *cur_callee; static int cur_loop_size, cur_callee_size, cur_head, cur_check, cur_entry, jcc;
 static void place(struct loop *l, long a, long c) {
     if (cur_loop) memset(cur_loop, 0xcc, cur_loop_size);
-    if (cur_callee) memset(cur_callee, 0xcc, sizeof PLUS);
-    cur_loop = zone + LOOP_BASE + a; cur_callee = zone + CALLEE_BASE + c; cur_loop_size = l->size;
-    memcpy(cur_loop, l->code, l->size); memcpy(cur_callee, PLUS, sizeof PLUS);
-    int32_t rel = (int32_t)((cur_callee + ENTRY) - (cur_loop + l->call + 5));
-    if (cur_loop[l->call] != 0xe8) { fprintf(stderr, "no call at %d\n", l->call); exit(2); }
-    memcpy(cur_loop + l->call + 1, &rel, 4);
-    if (cur_loop[l->check] != 0xe8) { fprintf(stderr, "no call at %d\n", l->check); exit(2); }
-    rel = (int32_t)((zone + STUB_AT) - (cur_loop + l->check + 5)); memcpy(cur_loop + l->check + 1, &rel, 4);
-    cur_head = l->head; cur_check = l->check;
+    if (cur_callee) memset(cur_callee, 0xcc, cur_callee_size);
+    cur_loop = zone + LOOP_BASE + a; cur_callee = zone + CALLEE_BASE + c;
+    const unsigned char *code = l->code, *callee = PLUS; int call = l->call;
+    cur_loop_size = l->size; cur_callee_size = sizeof PLUS; cur_head = l->head; cur_check = l->check; cur_entry = NO_CHECK;
+    if (jcc == 1 || jcc == 3) { int r = (LOOP_BASE + a) % 32; code = l->jcc[r]; cur_loop_size = l->jcc_at[r][0]; cur_entry = l->jcc_at[r][1]; cur_head = l->jcc_at[r][2]; call = l->jcc_at[r][3]; cur_check = l->jcc_at[r][4]; }
+    if (jcc == 1 || jcc == 2) { int r = (CALLEE_BASE + c) % 32; callee = PLUS_JCC[r]; cur_callee_size = PLUS_JCC_SIZE[r]; }
+    memcpy(cur_loop, code, cur_loop_size); memcpy(cur_callee, callee, cur_callee_size);
+    int32_t rel = (int32_t)((cur_callee + ENTRY) - (cur_loop + call + 5));
+    if (cur_loop[call] != 0xe8) { fprintf(stderr, "no call at %d\n", call); exit(2); }
+    memcpy(cur_loop + call + 1, &rel, 4);
+    if (cur_loop[cur_check] != 0xe8) { fprintf(stderr, "no call at %d\n", cur_check); exit(2); }
+    rel = (int32_t)((zone + STUB_AT) - (cur_loop + cur_check + 5)); memcpy(cur_loop + cur_check + 1, &rel, 4);
 }
 static long expected(struct loop *l, long n) {
     long s = 0;
@@ -163,13 +168,13 @@ static long sp_down, vars_off;           /* how far the stack pointer and the va
 static long run(long n) {
     unsigned char *vb = vars + 0x8000 + vars_off, *sp = stack + STACK_SIZE - 4096 - sp_down;
     *(volatile long *)(vb - 0xf8) = 0;     /* the stack limit */
-    return direct ? run_direct(cur_loop + cur_head, n << 3 | 1, sp, vb) : run_jit(cur_loop + NO_CHECK, n << 3 | 1, sp, vb);
+    return direct ? run_direct(cur_loop + cur_head, n << 3 | 1, sp, vb) : run_jit(cur_loop + cur_entry, n << 3 | 1, sp, vb);
 }
 /* the heartbeat: while the loop runs, make its next test of the stack limit fail */
 static void on_beat(int s, siginfo_t *si, void *u) {
     (void)s; (void)si; unsigned long pc = ((ucontext_t *)u)->uc_mcontext.gregs[REG_RIP];
     int in_loop = pc >= (unsigned long)cur_loop + cur_head && pc < (unsigned long)cur_loop + cur_check;
-    int in_callee = pc >= (unsigned long)cur_callee + ENTRY && pc < (unsigned long)cur_callee + 0x65;
+    int in_callee = pc >= (unsigned long)cur_callee + ENTRY && pc < (unsigned long)cur_callee + 0x70;
     if (in_loop || in_callee) *(volatile long *)(vars + 0x8000 + vars_off - 0xf8) = -1;
 }
 static void start_beat(void) {
@@ -263,7 +268,7 @@ static volatile long hist_loop[1024], hist_callee[256], hist_other;
 static void on_prof(int s, siginfo_t *si, void *u) {
     (void)s; (void)si; unsigned long pc = ((ucontext_t *)u)->uc_mcontext.gregs[REG_RIP];
     if (pc >= (unsigned long)cur_loop && pc < (unsigned long)cur_loop + cur_loop_size) hist_loop[pc - (unsigned long)cur_loop]++;
-    else if (pc >= (unsigned long)cur_callee && pc < (unsigned long)cur_callee + sizeof PLUS) hist_callee[pc - (unsigned long)cur_callee]++;
+    else if (pc >= (unsigned long)cur_callee && pc < (unsigned long)cur_callee + cur_callee_size) hist_callee[pc - (unsigned long)cur_callee]++;
     else hist_other++;
 }
 static void profile(struct loop *l, long a, long c, double seconds) {
@@ -287,7 +292,7 @@ int main(int argc, char **argv) {
     int cpu = getenv("JITPLACE_CPU") ? atoi(getenv("JITPLACE_CPU")) : 0;
     if (cpu >= 0) { cpu_set_t set; CPU_ZERO(&set); CPU_SET(cpu, &set); sched_setaffinity(0, sizeof set, &set); }
     direct = getenv("JITPLACE_ENTRY") && !strcmp(getenv("JITPLACE_ENTRY"), "direct"); sled = getenv("JITPLACE_SLED") && atoi(getenv("JITPLACE_SLED"));
-    beat_us = getenv("JITPLACE_BEAT_US") ? atol(getenv("JITPLACE_BEAT_US")) : 0;
+    beat_us = getenv("JITPLACE_BEAT_US") ? atol(getenv("JITPLACE_BEAT_US")) : 0; jcc = getenv("JITPLACE_JCC") ? atoi(getenv("JITPLACE_JCC")) : 0;
     zone = mmap((void *)ZONE_AT, ZONE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (zone == MAP_FAILED) zone = mmap(NULL, ZONE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     vars = mmap(NULL, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

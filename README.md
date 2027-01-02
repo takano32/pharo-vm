@@ -9,4 +9,7 @@ and times one pass through the loop. `blobs.h` holds that machine code, cut from
     ./jitplace calib                                   # the length of a clock cycle
     ./jitplace grid compiled 0 56 8 0 56 8             # loop at 0, 8 .. 56, callee at 0, 8 .. 56: ns and cycles a pass
 
+`JITPLACE_JCC=1` uses copies of the same code padded so that no jump of the loop crosses or ends on a 32-byte
+boundary (what assemblers do for Intel's JCC erratum); the other switches are listed at the head of `jitplace.c`.
+
 The workflow runs `steps.txt` on several runners and uploads the tables.

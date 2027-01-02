@@ -26,7 +26,7 @@ jobs:
           ./jitplace calib | tee out/calib.tsv
           while read -r name args; do
             case "$name" in ''|'#'*) continue;; esac
-            ./jitplace $args >> "out/$name.tsv" || true
+            env $(for w in $args; do case "$w" in JITPLACE_*=*) echo "$w";; esac; done) ./jitplace $(for w in $args; do case "$w" in JITPLACE_*=*) ;; *) echo "$w";; esac; done) >> "out/$name.tsv" || true
             ./jitplace calib >> out/calib.tsv
           done < steps.txt
           wc -l out/*.tsv
