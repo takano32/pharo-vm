@@ -24,6 +24,16 @@ OCManyArgumentsTest >> argumentsOf: count [
 ]
 
 { #category : 'helpers' }
+OCManyArgumentsTest >> assertRefused: aBlock [
+
+	self
+		should: aBlock
+		raise: Error
+		withExceptionDo: [ :error |
+			self assert: (error messageText includesSubstring: 'Too many arguments') ]
+]
+
+{ #category : 'helpers' }
 OCManyArgumentsTest >> blockWith: count body: aString [
 
 	^ String streamContents: [ :stream |
@@ -44,8 +54,7 @@ OCManyArgumentsTest >> compile: aString with: count in: aClass [
 OCManyArgumentsTest >> countsDo: aBlock [
 	"The counts around the old limit, and the new one"
 
-	self skipUnless: Smalltalk vm maxNumberOfArguments >= 31.
-	#( 15 16 17 31 ) do: aBlock
+	self forAll: #( 15 16 17 31 ) do: aBlock
 ]
 
 { #category : 'helpers' }
@@ -55,6 +64,13 @@ OCManyArgumentsTest >> elementsMessageWith: count [
 	^ String streamContents: [ :stream |
 		  1 to: count do: [ :index |
 			  stream nextPut: $a; print: index; nextPutAll: ': (arguments at: '; print: index; nextPutAll: ') ' ] ]
+]
+
+{ #category : 'helpers' }
+OCManyArgumentsTest >> forAll: counts do: aBlock [
+
+	Smalltalk vm maxNumberOfArguments >= 31 ifFalse: [ ^ self skip: 'The VM stops at 15 arguments' ].
+	counts do: aBlock
 ]
 
 { #category : 'helpers' }
@@ -83,6 +99,14 @@ OCManyArgumentsTest >> messageWith: count [
 	^ String streamContents: [ :stream |
 		  1 to: count do: [ :index |
 			  stream nextPut: $a; print: index; nextPutAll: ': a'; print: index; space ] ]
+]
+
+{ #category : 'helpers' }
+OCManyArgumentsTest >> passingCountsDo: aBlock [
+	"A method that passes all its arguments on, to a message or to a block, has them in its frame
+	 twice. The 56 slots of the largest frame have room for 27."
+
+	self forAll: #( 15 16 17 27 ) do: aBlock
 ]
 
 { #category : 'helpers' }
@@ -156,7 +180,7 @@ OCManyArgumentsTest >> testContext [
 OCManyArgumentsTest >> testDeepRecursion [
 	"The frames do not fit in one stack page, nor in all of them"
 
-	self countsDo: [ :count |
+	self passingCountsDo: [ :count |
 		self
 			compile: 'a1 first > 20000 ifTrue: [ ^ ' , (self weightedSum: count) , ' ].
 	a1 at: 1 put: a1 first + 1.
@@ -189,7 +213,7 @@ OCManyArgumentsTest >> testDoesNotUnderstand [
 OCManyArgumentsTest >> testEnsureAndUnwind [
 	"Leave the method by an exception. Its unwind block reads the arguments after that."
 
-	self countsDo: [ :count |
+	self passingCountsDo: [ :count |
 		self
 			compile: '^ [ [ self error: ''leave'' ] ensure: [ a1 at: 1 put: ' , (self weightedSum: count) , ' ] ]
 		on: Error
@@ -208,10 +232,10 @@ OCManyArgumentsTest >> testFlag [
 		self compile: '^ self' with: count in: targetClass.
 		method := (targetClass >> (self selectorWith: count)) copy.
 		method setFlag.
-		self assert: method isFlagged.
+		self assert: method flag.
 		self assert: method numArgs equals: count.
 		method clearFlag.
-		self deny: method isFlagged.
+		self deny: method flag.
 		self assert: method numArgs equals: count ]
 ]
 
@@ -233,10 +257,23 @@ OCManyArgumentsTest >> testGarbageCollection [
 ]
 
 { #category : 'tests' }
+OCManyArgumentsTest >> testHeader [
+	"The bits of the count do not touch the ones around them"
+
+	0 to: 31 do: [ :count |
+		{ 0. 16r10FFFFFF } do: [ :others |
+			| header code |
+			header := (CompiledCode headerBitsForNumArgs: count) + others.
+			code := CompiledMethod basicNew: 4 header: (header bitClear: 16r7FFF).
+			self assert: code numArgs equals: count.
+			self assert: code header + (others bitAnd: 16r7FFF) equals: header ] ]
+]
+
+{ #category : 'tests' }
 OCManyArgumentsTest >> testInterpretedAndCompiled [
 	"The caller and the callee, each in the interpreter and in machine code"
 
-	self countsDo: [ :count |
+	self passingCountsDo: [ :count |
 		{
 			[ :source | source ].
 			[ :source | self interpreted: source ] } do: [ :callee |
@@ -298,7 +335,7 @@ OCManyArgumentsTest >> testMethod [
 { #category : 'tests' }
 OCManyArgumentsTest >> testNonLocalReturn [
 
-	self countsDo: [ :count |
+	self passingCountsDo: [ :count |
 		"out of a block in the method"
 		self
 			compile: '#( 1 ) do: [ :each | ^ ' , (self weightedSum: count) , ' ]'
@@ -318,12 +355,12 @@ OCManyArgumentsTest >> testNonLocalReturn [
 OCManyArgumentsTest >> testSimulation [
 	"The image runs the code itself, as the debugger does"
 
-	self countsDo: [ :count |
+	self passingCountsDo: [ :count |
 		| result |
 		self compile: '^ ' , (self weightedSum: count) with: count in: targetClass.
 		self compile: '^ super ' , (self messageWith: count) with: count in: subclass.
-		thisContext runSimulated: [
-			result := subclass new
+		result := Context runSimulated: [
+			          subclass new
 				          perform: (self selectorWith: count)
 				          withArguments: (self argumentsOf: count) ].
 		self assert: result equals: (self sumOf: count) ]
@@ -334,12 +371,8 @@ OCManyArgumentsTest >> testTooManyArguments [
 
 	| count |
 	count := Smalltalk vm maxNumberOfArguments + 1.
-	self
-		should: [ self compile: '^ a1' with: count in: targetClass ]
-		raise: OCCodeError.
-	self
-		should: [ targetClass compiler evaluate: (self blockWith: count body: 'a1') ]
-		raise: OCCodeError
+	self assertRefused: [ self compile: '^ a1' with: count in: targetClass ].
+	self assertRefused: [ targetClass compiler evaluate: (self blockWith: count body: 'a1') ]
 ]
 
 { #category : 'helpers' }

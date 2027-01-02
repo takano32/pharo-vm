@@ -45,7 +45,7 @@ time := [ :name :count :block | | times |
 time value: 'interpreted' value: reps value: [ nil lpInterpretedLoop: (scaled value: 400000) ].
 time value: 'compiled' value: reps value: [ nil lpCompiledLoop: (scaled value: 2500000) ].
 time value: 'sends' value: reps value: [ nil lpFib: (percent < 100 ifTrue: [ 20 ] ifFalse: [ 30 ]) ].
-time value: 'interpreted sends' value: reps value: [ nil lpInterpretedFib: (percent < 100 ifTrue: [ 20 ] ifFalse: [ 25 ]) ].
+time value: 'interpreted sends' value: reps * 2 value: [ nil lpInterpretedFib: (percent < 100 ifTrue: [ 20 ] ifFalse: [ 25 ]) ].
 time value: 'memory' value: reps value: [ nil lpMemoryLoop: bytes ].
 time value: 'allocation' value: reps value: [ 1 to: (scaled value: 300000) do: [ :i | Array new: 8 ] ].
 time value: 'integers' value: reps value: [ (scaled value: 10) timesRepeat: [ 2000 factorial ] ].

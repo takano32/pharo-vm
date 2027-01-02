@@ -12,6 +12,7 @@ run() {   # <name of the log> <VM> <dir with the image> <script> <arguments...>
 cp -r "$W/old" "$W/new"; SAVE=--save run load change "$W/new" "$I/load.st" "$I/src"
 run many-new-change change "$W/new" "$I/tests.st" OCManyArgumentsTest
 run many-new-before before "$W/new" "$I/tests.st" OCManyArgumentsTest
+run hermes change "$W/new" "$I/hermes.st"
 cp -r "$W/new" "$W/saved"; SAVE=--save run save change "$W/saved" "$I/save.st"
 run resume-change change "$W/saved" "$I/resume.st"
 LINES_OUT=12 run resume-before before "$W/saved" "$I/resume.st"

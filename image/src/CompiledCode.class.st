@@ -124,6 +124,13 @@ CompiledCode class >> handleFailingNew: numberOfBytes header: headerWord [
 ]
 
 { #category : 'instance creation' }
+CompiledCode class >> headerBitsForNumArgs: aNumber [
+	"The argument count has five bits: bits 24 to 27 of the header, and bit 29. Bit 28 is the flag."
+
+	^ ((aNumber bitAnd: 15) bitShift: 24) + ((aNumber bitAnd: 16) bitShift: 25)
+]
+
+{ #category : 'instance creation' }
 CompiledCode class >> headerFlagForEncoder: anEncoderClass [
 
 	"We only have a single bytecode set now"

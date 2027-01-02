@@ -20,8 +20,21 @@ index b8b62297c..587f1e78f 100644
  		 (self isCogMethodReference: rawHeader)
  			ifTrue: [(self cCoerceSimple: rawHeader to: #'CogMethod *') methodHeader: realHeader]
  			ifFalse: [objectMemory storePointerUnchecked: 0 ofObject: aMethod withValue: realHeader]]
+diff --git a/smalltalksrc/VMMaker/CogARMv8Compiler.class.st b/smalltalksrc/VMMaker/CogARMv8Compiler.class.st
+index 65e759acf..77a91a673 100644
+--- a/smalltalksrc/VMMaker/CogARMv8Compiler.class.st
++++ b/smalltalksrc/VMMaker/CogARMv8Compiler.class.st
+@@ -3064,7 +3064,7 @@ CogARMv8Compiler >> concretizeRetN [
+ 	offset = 0
+ 		ifTrue: [ self machineCodeAt: 0 put: self ret.	
+ 			^ machineCodeSize := 4 ].
+-	self assert: offset < 255.	"We have an 8 bit immediate. If needed, we could rotate it less than 30 bit."
++	self assert: offset < 4096. "ADD has a 12 bit immediate"
+ 	self
+ 		machineCodeAt: 0
+ 		put: 
 diff --git a/smalltalksrc/VMMaker/StackInterpreter.class.st b/smalltalksrc/VMMaker/StackInterpreter.class.st
-index f9c6511db..1100b493c 100644
+index f9c6511db..c5db55829 100644
 --- a/smalltalksrc/VMMaker/StackInterpreter.class.st
 +++ b/smalltalksrc/VMMaker/StackInterpreter.class.st
 @@ -428,6 +428,7 @@ Class {
@@ -76,6 +89,17 @@ index f9c6511db..1100b493c 100644
  ]
  
  { #category : 'internal interpreter access' }
+@@ -13862,7 +13869,9 @@ StackInterpreter >> setupFrameForNewMethodInterpreted [
+ 	| methodHeader numTemps numArgs rcvr |
+ 	methodHeader := objectMemory methodHeaderOf: newMethod.
+ 	numTemps := self temporaryCountOfMethodHeader: methodHeader.
+-	numArgs := self argumentCountOfMethodHeader: methodHeader.
++	"The send has the count already: this is faster than to take it from the header"
++	self assert: argumentCount = (self argumentCountOfMethodHeader: methodHeader).
++	numArgs := argumentCount.
+ 
+ 	rcvr := self stackValue: numArgs + 2. "+ saved instruction pointer + frame pointer"
+ 	self assert: (objectMemory isOopForwarded: rcvr) not.
 diff --git a/smalltalksrc/VMMakerTests/VMByteCodesTest.class.st b/smalltalksrc/VMMakerTests/VMByteCodesTest.class.st
 index 165ab6275..34e382a94 100644
 --- a/smalltalksrc/VMMakerTests/VMByteCodesTest.class.st
@@ -195,10 +219,10 @@ index a12f0e88c..020c2f3c2 100644
  		+ (isSmall ifTrue: [ 0 ] ifFalse: [ 1 bitShift: 17 ])
  		+ literals size 
 diff --git a/smalltalksrc/VMMakerTests/VMJitMethodTest.class.st b/smalltalksrc/VMMakerTests/VMJitMethodTest.class.st
-index 2d971604b..867f7fcb0 100644
+index 2d971604b..4354b10ba 100644
 --- a/smalltalksrc/VMMakerTests/VMJitMethodTest.class.st
 +++ b/smalltalksrc/VMMakerTests/VMJitMethodTest.class.st
-@@ -348,6 +348,45 @@ VMJitMethodTest >> testCompilingAddMessageSendWithConstants8 [
+@@ -348,6 +348,48 @@ VMJitMethodTest >> testCompilingAddMessageSendWithConstants8 [
  		equals: 42 - 1
  ]
  
@@ -224,6 +248,9 @@ index 2d971604b..867f7fcb0 100644
 +		          numberOfArguments: count;
 +		          numberOfTemporaries: count;
 +		          isSmall: false;
++		          literals: {
++				          memory nilObject.
++				          memory nilObject };
 +		          bytecodes: { 229. (count - 1). 92 } asByteArray;
 +		          buildMethod.
 +	machineCode := cogit cog: method selector: memory nilObject.
