@@ -1,349 +1,275 @@
-diff --git a/smalltalksrc/VMMaker/CogMethodZone.class.st b/smalltalksrc/VMMaker/CogMethodZone.class.st
-index 2fa95340e..38b9f0a23 100644
---- a/smalltalksrc/VMMaker/CogMethodZone.class.st
-+++ b/smalltalksrc/VMMaker/CogMethodZone.class.st
-@@ -45,6 +45,9 @@ objectRepresentation
- megamorphicICList
- 	- the head of the list of megamorphic ICs
- 
-+selectorsInZone
-+	- a byte for every value of the low bits of an identity hash, not 0 when a method or PIC in the zone may have a selector with such a hash. A byte is set when a method or PIC gets its selector and cleared only when the zone is compacted or emptied, so 0 is certain and anything else is a hint
-+
- unpairedMethodList
- 	- the head of the list of Cog methods with no associated CompiledMethod object (Newspeak only)
- 
-@@ -69,7 +72,8 @@ Class {
- 		'cogit',
- 		'objectMemory',
- 		'percentageToEnsureRelease',
--		'megamorphicICList'
-+		'megamorphicICList',
-+		'selectorsInZone'
- 	],
- 	#pools : [
- 		'CogMethodConstants',
-@@ -88,7 +92,10 @@ CogMethodZone class >> declareCVarsIn: aCCodeGenerator [
- 	
- 	self declareC: #(youngReferrers mzFreeStart baseAddress limitAddress unpairedMethodList)
- 		as: #usqInt
--		in: aCCodeGenerator
-+		in: aCCodeGenerator.
-+	aCCodeGenerator
-+		var: #selectorsInZone
-+		declareC: 'unsigned char selectorsInZone[', self basicNew selectorsInZoneSize printString, ']'
+diff --git a/smalltalksrc/VMMaker/CoInterpreter.class.st b/smalltalksrc/VMMaker/CoInterpreter.class.st
+index b8b62297c..763ed1a99 100644
+--- a/smalltalksrc/VMMaker/CoInterpreter.class.st
++++ b/smalltalksrc/VMMaker/CoInterpreter.class.st
+@@ -2534,6 +2534,13 @@ CoInterpreter >> flushBecommedClassesInMethodZone [
+ 	cogit unlinkSendsLinkedForInvalidClasses
  ]
  
- { #category : 'translation' }
-@@ -240,6 +247,7 @@ CogMethodZone >> compactCompiledCode [
- 	objectHeaderValue := objectMemory nullHeaderForMachineCodeMethod.
- 	source := coInterpreter cCoerceSimple: baseAddress to: #'CogMethod *'.
- 	self voidMegamorphicICList. "The list will be rebuilt with the current live set"
-+	self forgetSelectors. "Likewise"
- 	methodCount := 0.
- 	[ source < self limitZony and: [ source cmType ~= CMFree ] ]
- 		whileTrue: [
-@@ -250,6 +258,7 @@ CogMethodZone >> compactCompiledCode [
- 			SistaVM ifTrue: [ self clearSavedPICUsageCount: source ].
- 			source cmType = CMMegamorphicIC ifTrue: [
- 				self addToMegamorphicICList: source ].
-+			self noteSelector: source selector.
- 			methodCount := methodCount + 1.
- 			source := self methodAfter: source ].
- 	source >= self limitZony ifTrue: [
-@@ -283,6 +292,7 @@ CogMethodZone >> compactCompiledCode [
- 						self addToMegamorphicICList: dest ] ].
- 			dest cmUsageCount > 0 ifTrue: [
- 				dest cmUsageCount: dest cmUsageCount // 2 ].
-+			self noteSelector: dest selector.
- 			dest := self methodAfter: dest ].
- 		"One would like to write `source := self methodAfter: source` here.
- 		 That's not possible because we nuked it from existence. This here is
-@@ -327,6 +337,12 @@ CogMethodZone >> followForwardedLiteralsInMegamorphicICList [
- 		 megamorphicIC := self cCoerceSimple: megamorphicIC nextMegamorphicIC to: #'CogMethod *'.]
- ]
- 
-+{ #category : 'selectors' }
-+CogMethodZone >> forgetSelectors [
-+	0 to: self selectorsInZoneSize - 1 do:
-+		[:i| selectorsInZone at: i put: 0]
-+]
-+
- { #category : 'compaction' }
- CogMethodZone >> freeMethod: cogMethod [
- 
-@@ -393,7 +409,9 @@ CogMethodZone >> freeStart: zoneLimit [
- CogMethodZone >> initialize [
- 	"Make youngReferrers arithmetic for addressIsInCodeZone:"
- 	youngReferrers := methodCount := methodBytesFreedSinceLastCompaction := 0.
--	compactionInProgress := false
-+	compactionInProgress := false.
-+	self cCode: '' inSmalltalk:
-+		[selectorsInZone := CArrayAccessor on: (ByteArray new: self selectorsInZoneSize)]
- ]
- 
- { #category : 'young referers' }
-@@ -427,10 +445,18 @@ CogMethodZone >> manageFrom: theStartAddress to: theLimitAddress [
- 	mzFreeStart := baseAddress := theStartAddress.
- 	youngReferrers := limitAddress := theLimitAddress.
- 	megamorphicICList := nil.
-+	self forgetSelectors.
- 	methodBytesFreedSinceLastCompaction := 0.
- 	methodCount := 0
- ]
- 
-+{ #category : 'selectors' }
-+CogMethodZone >> mayHaveSelector: aSelector [
-+	"Answer false only when no method and no PIC in the zone has the selector."
-+	^(objectMemory isImmediate: aSelector)
-+	  or: [(selectorsInZone at: (self selectorIndexOf: aSelector)) ~= 0]
-+]
-+
- { #category : 'accessing' }
- CogMethodZone >> megamorphicICWithSelector: aSelector [
- 	| megamorphicIC |
-@@ -532,6 +558,14 @@ CogMethodZone >> methodsDo: aBlock [
- 		 cogMethod := self methodAfter: cogMethod]"
- ]
- 
-+{ #category : 'selectors' }
-+CogMethodZone >> noteSelector: aSelector [
-+	"A method or PIC in the zone has the selector. To be sent whenever one gets its selector,
-+	 also when it gets another because its selector became another object."
-+	(objectMemory isImmediate: aSelector) ifFalse:
-+		[selectorsInZone at: (self selectorIndexOf: aSelector) put: 1]
-+]
-+
- { #category : 'accessing' }
- CogMethodZone >> numMethods [
- 	<api>
-@@ -877,6 +911,20 @@ CogMethodZone >> savePICUsageCount: cogMethod [
- 			cmUsageCount: 0]
- ]
- 
-+{ #category : 'selectors' }
-+CogMethodZone >> selectorIndexOf: aSelector [
++{ #category : 'object memory support' }
++CoInterpreter >> flushExpungedClassesInMethodZone [
++	"Classes were removed from the class table. (The method cache is emptied before a full GC.)"
 +	<inline: true>
-+	"The identity hash stays when the collector moves the selector. hashBitsOf: gives it one if it has none."
-+	^(objectMemory hashBitsOf: aSelector) bitAnd: self selectorsInZoneSize - 1
++	cogit unlinkSendsLinkedForInvalidClasses
 +]
 +
-+{ #category : 'selectors' }
-+CogMethodZone >> selectorsInZoneSize [
-+	"A power of two. A zone of the default size holds a few thousand methods and PICs."
-+	<cmacro: '() 65536'>
-+	^65536
-+]
-+
- { #category : 'initialization' }
- CogMethodZone >> setInterpreter: aCoInterpreter objectRepresentation: anObjectRepresentation cogit: aCogit [
- 	<doNotGenerate>
+ { #category : 'plugin primitive support' }
+ CoInterpreter >> flushExternalPrimitiveOf: methodObj [
+ 	"methodObj is a CompiledMethod containing an external primitive.
 diff --git a/smalltalksrc/VMMaker/Cogit.class.st b/smalltalksrc/VMMaker/Cogit.class.st
-index fca60e87b..36059eb13 100644
+index fca60e87b..6e0dc0ffa 100644
 --- a/smalltalksrc/VMMaker/Cogit.class.st
 +++ b/smalltalksrc/VMMaker/Cogit.class.st
-@@ -5973,6 +5973,7 @@ Cogit >> fillInMegamorphicICHeader: pic numArgs: numArgs selector: selector [
- 	methodZone addToMegamorphicICList: pic.
- 	pic methodHeader: 0.
- 	pic selector: selector.
-+	methodZone noteSelector: selector.
- 	pic cmNumArgs: numArgs.
- 	(pic cmRefersToYoung: (objectMemory isYoung: selector)) ifTrue:
- 		[methodZone addToYoungReferrers: pic].
-@@ -6009,6 +6010,7 @@ Cogit >> fillInMethodHeader: method size: size selector: selector [
- 		ifFalse: [ coInterpreter rawHeaderOf: methodObj put: method asInteger ].
- 	method methodHeader: methodHeader.
- 	method selector: selector.
-+	methodZone noteSelector: selector.
- 	method cmNumArgs: (coInterpreter argumentCountOfMethodHeader: methodHeader).
- 	(method cmRefersToYoung: hasYoungReferent) ifTrue:
- 		[methodZone addToYoungReferrers: method].
-@@ -6042,6 +6044,7 @@ Cogit >> fillInPICHeader: pic numArgs: numArgs numCases: numCases hasMNUCase: ha
- 	pic methodObject: 0.
- 	pic methodHeader: 0.
- 	pic selector: selector.
-+	methodZone noteSelector: selector.
- 	pic cmNumArgs: numArgs.
- 	pic cmRefersToYoung: false.
- 	pic cmUsageCount: self initialPICUsageCount.
-@@ -6177,6 +6180,7 @@ Cogit >> followForwardedLiteralsIn: cogMethod [
- 	self enableCodeZoneWriteDuring: [ 
- 		(objectMemory shouldRemapOop: cogMethod selector) ifTrue: [ 
- 			cogMethod selector: (objectMemory remapObj: cogMethod selector).
-+			methodZone noteSelector: cogMethod selector.
- 			(objectMemory isYoung: cogMethod selector) ifTrue: [ 
- 				methodZone ensureInYoungReferrers: cogMethod ] ].
- 		self
-@@ -6204,6 +6208,7 @@ Cogit >> followForwardedMethods [
- 				 objectMemory isOopForwarded: cogMethod selector ]) ifTrue: [ | followed |
- 				followed := objectMemory followForwarded: cogMethod selector.
- 				cogMethod selector: followed.
-+				methodZone noteSelector: followed.
- 				(objectMemory isYoung: followed) ifTrue:
- 					[methodZone ensureInYoungReferrers: cogMethod] ].
- 			cogMethod cmType = CMMethod ifTrue: [ 
-@@ -8911,6 +8916,7 @@ Cogit >> mapObjectReferencesInMachineCodeForBecome [
- 			 cogMethod cmType ~= CMFree ifTrue:
- 				[self assert: (self cogMethodDoesntLookKosher: cogMethod) = 0.
- 				 cogMethod selector: (objectRepresentation remapOop: cogMethod selector).
-+				 methodZone noteSelector: cogMethod selector.
- 				 cogMethod cmType = CMPolymorphicIC
- 					ifTrue:
- 						[((objectMemory isYoung: cogMethod selector)
-@@ -9140,6 +9146,7 @@ Cogit >> markAndTraceLiteralsIn: cogMethod [
- 		markAndTraceLiteral: cogMethod selector
- 		in: cogMethod
- 		at: (self addressOf: cogMethod selector put: [:val| cogMethod selector: val]).
-+	methodZone noteSelector: cogMethod selector. "It may have been followed."
- 	self maybeMarkCountersIn: cogMethod.
- 	self mapFor: cogMethod
- 		 performUntil: #markLiterals:pc:method:
-@@ -9387,6 +9394,7 @@ Cogit >> markLiteralsAndUnlinkUnmarkedSendsIn: cogMethod [
- 		markAndTraceLiteral: cogMethod selector
- 		in: cogMethod
- 		at: (self addressOf: cogMethod selector put: [:val| cogMethod selector: val]).
-+	methodZone noteSelector: cogMethod selector. "It may have been followed."
- 	self maybeMarkCountersIn: cogMethod.
- 	self mapFor: cogMethod
- 		 performUntil: #markLiteralsAndUnlinkIfUnmarkedSend:pc:method:
-@@ -11253,6 +11261,7 @@ Cogit >> setSelectorOf: cogMethod to: aSelectorOop [
- 
- 	self enableCodeZoneWriteDuring: [   
- 		cogMethod selector: aSelectorOop.
-+		methodZone noteSelector: aSelectorOop.
- 		(objectMemory isYoung: aSelectorOop) ifTrue:
- 			[methodZone ensureInYoungReferrers: cogMethod] ].
+@@ -10044,25 +10044,6 @@ Cogit >> picCompactAndIsNowEmpty: aPIC [
+ 	^false
  ]
-@@ -11845,6 +11854,10 @@ Cogit >> unlinkSendsOf: selector isMNUSelector: isMNUSelector [
+ 
+-{ #category : 'in-line cacheing' }
+-Cogit >> picHasForwardedClass: aPIC [ 
+-	"The first case in a PIC doesn't have a class reference so we need only step over actually usd subsequent cases."
+-	
+-	| pc |
+-	<var: #aPIC type: #'CogMethod *'>
+-	"start by finding the address of the topmost case, the picNumCases'th one"
+-	pc := (self addressOfEndOfCase: aPIC picNumCases inPIC: aPIC)
+-				- backEnd jumpLongConditionalByteSize.
+-	2 to: aPIC picNumCases do: 
+-			[:i |  | classIndex |
+-			classIndex := backEnd literal32BeforeFollowingAddress: pc.
+-			(objectMemory isForwardedClassIndex: classIndex)
+-				ifTrue: [^ true].
+-			"since we started at the top, we can just add the case size each time to move on to the next case"
+-			pc := pc + picCaseSize].
+-	^ false
+-]
+-
+ { #category : 'in-line cacheing' }
+ Cogit >> picHasFreedTargets: aPIC [
+ 	"scan the PIC for target methods that have been freed. "
+@@ -10086,6 +10067,27 @@ Cogit >> picHasFreedTargets: aPIC [
+ 	^false
+ ]
+ 
++{ #category : 'in-line cacheing' }
++Cogit >> picHasInvalidClass: aPIC [ 
++	"Answer if a case is for a forwarded class or for an index that no class has any more.
++	 The first case in a PIC doesn't have a class reference so we need only step over actually usd subsequent cases."
++	
++	| pc |
++	<var: #aPIC type: #'CogMethod *'>
++	"start by finding the address of the topmost case, the picNumCases'th one"
++	pc := (self addressOfEndOfCase: aPIC picNumCases inPIC: aPIC)
++				- backEnd jumpLongConditionalByteSize.
++	2 to: aPIC picNumCases do: 
++			[:i |  | classIndex |
++			classIndex := backEnd literal32BeforeFollowingAddress: pc.
++			((objectMemory isForwardedClassIndex: classIndex)
++				or: [(objectMemory isValidClassTag: classIndex) not])
++				ifTrue: [^ true].
++			"since we started at the top, we can just add the case size each time to move on to the next case"
++			pc := pc + picCaseSize].
++	^ false
++]
++
+ { #category : 'in-line cacheing' }
+ Cogit >> picI: aPIC hasTarget: targetMethod [
+ 	"Are any of the jumps from this PIC to targetMethod?"
+@@ -11806,7 +11808,8 @@ Cogit >> unlinkSendAt: mcpc targetMethod: targetMethod sendTable: sendTable [
+ Cogit >> unlinkSendsLinkedForInvalidClasses [
+ 	<api>
+ 	<option: #SpurObjectMemory>
+-	"Unlink all sends in cog methods whose class tag is that of a forwarded class."
++	"Unlink all sends in cog methods whose class tag is that of a forwarded class, or of
++	 a class that is not in the class table any more."
+ 	| cogMethod freedPIC |
  	<var: #cogMethod type: #'CogMethod *'>
  	methodZoneBase ifNil: [^self].
+@@ -11822,14 +11825,15 @@ self enableCodeZoneWriteDuring:  [
+ 					 arg: 0]
+ 			ifFalse:
+ 				[(cogMethod cmType = CMPolymorphicIC
+-				  and: [self picHasForwardedClass: cogMethod]) ifTrue:
++				  and: [self picHasInvalidClass: cogMethod]) ifTrue:
+ 					[methodZone freeMethod: cogMethod.
+ 					 freedPIC := true]].
+ 		cogMethod := methodZone methodAfter: cogMethod].
+ 	freedPIC
+ 		ifTrue: [self unlinkSendsToFree]]
+ 	 flushingCacheWith: [ 
+-		codeModified ifTrue: "After possibly updating inline caches we need to flush the icache."
++		"unlinkSendsToFree resets codeModified, so a freed PIC can hide the sends unlinked before it."
++		(codeModified or: [freedPIC]) ifTrue: "After possibly updating inline caches we need to flush the icache."
+ 			[self flushICacheFrom: methodZoneBase asUnsignedInteger to: methodZone limitZony asUnsignedInteger] ].
+ ]
  
-+	"Most selectors are not in the zone at all, for example those of new methods.
-+	 For them the zone answers without a look at every method."
-+	(isMNUSelector or: [methodZone mayHaveSelector: selector]) ifFalse: [^self].
-+
- 	self enableCodeZoneWriteDuring: [  
- 		cogMethod := self cCoerceSimple: methodZoneBase to: #'CogMethod *'.
- 		mustScanAndUnlink := false.
 diff --git a/smalltalksrc/VMMaker/SpurMemoryManager.class.st b/smalltalksrc/VMMaker/SpurMemoryManager.class.st
-index 238531165..d46af1573 100644
+index 238531165..febf3624d 100644
 --- a/smalltalksrc/VMMaker/SpurMemoryManager.class.st
 +++ b/smalltalksrc/VMMaker/SpurMemoryManager.class.st
-@@ -6486,6 +6486,7 @@ SpurMemoryManager >> hasYoungReferents: objOop [
+@@ -5031,6 +5031,8 @@ SpurMemoryManager >> expungeDuplicateAndUnmarkedClasses: expungeUnmarked [
+ 	 can create duplicate entries, and these duplicate entries wont match their
+ 	 identityHash. So expunge duplicates by eliminating unmarked entries that
+ 	 don't occur at their identityHash."
++	| expungedAny |
++	expungedAny := false.
+ 	1 to: numClassTablePages - 1 do: "Avoid expunging the puns by not scanning the 0th page."
+ 		[:i| | classTablePage |
+ 		classTablePage := self fetchPointer: i ofObject: hiddenRootsObj.
+@@ -5049,6 +5051,7 @@ SpurMemoryManager >> expungeDuplicateAndUnmarkedClasses: expungeUnmarked [
+ 					   or: [(self rawHashBitsOf: classOrNil) ~= classIndex]) ifTrue:
+ 						[
+ 						 self deny: (self isPermanent: classOrNil).
++						 expungedAny := true.
+ 						 self storePointerUnchecked: j
+ 							ofObject: classTablePage
+ 							withValue: nilObj.
+@@ -5060,7 +5063,9 @@ SpurMemoryManager >> expungeDuplicateAndUnmarkedClasses: expungeUnmarked [
+ 						 classIndex < classTableIndex ifTrue:
+ 							[classTableIndex := classIndex]]]]].
+ 	"classTableIndex must never index the first page, which is reserved for classes known to the VM."
+-	self assert: classTableIndex >= (1 << self classTableMajorIndexShift)
++	self assert: classTableIndex >= (1 << self classTableMajorIndexShift).
++	"A new class can get the index of an expunged one. No send may still be linked for it."
++	expungedAny ifTrue: [coInterpreter flushExpungedClassesInMethodZone]
+ ]
  
- { #category : 'header access' }
- SpurMemoryManager >> hashBitsOf: objOop [
-+	<api>
- 	| hash |
- 	hash := self rawHashBitsOf: objOop.
- 	hash = 0 ifTrue:
-diff --git a/smalltalksrc/VMMakerTests/VMSelectorsInZoneTest.class.st b/smalltalksrc/VMMakerTests/VMSelectorsInZoneTest.class.st
+ { #category : 'class table' }
+diff --git a/smalltalksrc/VMMaker/StackInterpreter.class.st b/smalltalksrc/VMMaker/StackInterpreter.class.st
+index f9c6511db..9f1de03aa 100644
+--- a/smalltalksrc/VMMaker/StackInterpreter.class.st
++++ b/smalltalksrc/VMMaker/StackInterpreter.class.st
+@@ -6147,6 +6147,11 @@ StackInterpreter >> flushBecommedClassesInMethodZone [
+ 	"This is just a stub for the CoInterpreter"
+ ]
+ 
++{ #category : 'object memory support' }
++StackInterpreter >> flushExpungedClassesInMethodZone [
++	"This is just a stub for the CoInterpreter"
++]
++
+ { #category : 'plugin primitive support' }
+ StackInterpreter >> flushExternalPrimitiveOf: methodObj [
+ 	"methodObj is a CompiledMethod. If it contains an external primitive,
+diff --git a/smalltalksrc/VMMakerTests/VMUnlinkExpungedClassSendsTest.class.st b/smalltalksrc/VMMakerTests/VMUnlinkExpungedClassSendsTest.class.st
 new file mode 100644
-index 000000000..3aaa09f70
+index 000000000..3c9040565
 --- /dev/null
-+++ b/smalltalksrc/VMMakerTests/VMSelectorsInZoneTest.class.st
-@@ -0,0 +1,87 @@
++++ b/smalltalksrc/VMMakerTests/VMUnlinkExpungedClassSendsTest.class.st
+@@ -0,0 +1,117 @@
 +"
-+I check the answer of the code zone to the question whether a method or PIC in it has a selector, which spares Cogit>>unlinkSendsOf:isMNUSelector: a visit to every method. `No` has to be true whatever happened to the methods and the selectors; `yes` may be wrong.
++I test what is left of a class in machine code when the collector removes it from the class table.
++
++A class that is created later can get the same index. A send is linked by the index of the receiver's class, so it must be unlinked, also when the method it leads to is alive because the class inherited it.
 +"
 +Class {
-+	#name : 'VMSelectorsInZoneTest',
++	#name : 'VMUnlinkExpungedClassSendsTest',
 +	#superclass : 'VMPrimitiveCallAbstractTest',
++	#pools : [
++		'CogMethodConstants'
++	],
 +	#category : 'VMMakerTests-JitTests',
 +	#package : 'VMMakerTests',
 +	#tag : 'JitTests'
 +}
 +
-+{ #category : 'methods under test' }
-+VMSelectorsInZoneTest >> methodToCompile [
++{ #category : 'helpers' }
++VMUnlinkExpungedClassSendsTest >> linkedSendTo: aClass [
++	"Answer the return address of a send that is linked to a method for the instances of aClass"
 +
-+	^ 17
++	| sendingMethod targetMethod sendSite |
++	sendingMethod := self jitMethod: (self findMethod: #methodWithSend).
++	targetMethod := self
++		                jitMethod: (self findMethod: #methodReturningNil)
++		                selector: (memory fetchPointer: 1 ofObject: sendingMethod methodObject).
++	cogit sendSitesIn: sendingMethod do: [ :annotation :pc | sendSite := pc ].
++	cogit
++		linkSendAt: sendSite
++		in: sendingMethod
++		to: targetMethod
++		offset: cogit entryOffset
++		receiver: (self newObjectWithSlots: 0 classIndex: (memory rawHashBitsOf: aClass)).
++	self assert: (self targetOfSend: sendSite) equals: targetMethod asInteger + cogit entryOffset.
++	^ sendSite
 +]
 +
 +{ #category : 'helpers' }
-+VMSelectorsInZoneTest >> selectorWithHash: anInteger [
++VMUnlinkExpungedClassSendsTest >> newClassInTable [
++
++	| newClass |
++	newClass := self newClassInOldSpaceWithSlots: 0 instSpec: memory nonIndexablePointerFormat.
++	memory ensureBehaviorHash: newClass.
++	^ newClass
++]
++
++{ #category : 'helpers' }
++VMUnlinkExpungedClassSendsTest >> newPICWithACaseFor: aClass [
 +
 +	| selector |
 +	selector := self newOldSpaceObjectWithSlots: 0.
-+	memory setHashBitsOf: selector to: anInteger.
-+	^ selector
++	^ cogit
++		  cogPICSelector: selector
++		  numArgs: 0
++		  Case0Method: (self jitMethod: (self findMethod: #methodReturningNil) selector: selector)
++		  Case1Method: (self createMethodOopFromHostMethod: (self findMethod: #methodReturningNil))
++		  tag: (memory rawHashBitsOf: aClass)
++		  isMNUCase: false
++]
++
++{ #category : 'running' }
++VMUnlinkExpungedClassSendsTest >> setUp [
++
++	super setUp.
++	"To unlink a send, the 64-bit Cogit looks for its selector there first"
++	self initializeSpecialSelectors
++]
++
++{ #category : 'helpers' }
++VMUnlinkExpungedClassSendsTest >> targetOfSend: aSendSite [
++
++	^ cogit backend callTargetFromReturnAddress: aSendSite
 +]
 +
 +{ #category : 'tests' }
-+VMSelectorsInZoneTest >> testEmptyZoneHasNoSelector [
++VMUnlinkExpungedClassSendsTest >> testExpungingFreesThePICWithACaseForTheClass [
 +
-+	self deny: (cogit methodZone mayHaveSelector: (self selectorWithHash: 1234))
++	| pic |
++	pic := self newPICWithACaseFor: self newClassInTable.
++	self assert: pic cmType equals: CMPolymorphicIC.
++
++	memory expungeDuplicateAndUnmarkedClasses: true.
++
++	self assert: pic cmType equals: CMFree
 +]
 +
 +{ #category : 'tests' }
-+VMSelectorsInZoneTest >> testImmediateSelectorMayAlwaysBeThere [
-+	"It has no hash in a header."
++VMUnlinkExpungedClassSendsTest >> testExpungingKeepsWhatIsLinkedForAMarkedClass [
++	"Another class is removed, so the machine code is visited."
 +
-+	self assert: (cogit methodZone mayHaveSelector: (memory integerObjectOf: 7))
++	| class sendSite target pic |
++	class := self newClassInTable.
++	self newClassInTable.
++	memory setIsMarkedOf: class to: true.
++	sendSite := self linkedSendTo: class.
++	target := self targetOfSend: sendSite.
++	pic := self newPICWithACaseFor: class.
++
++	memory expungeDuplicateAndUnmarkedClasses: true.
++
++	self assert: (self targetOfSend: sendSite) equals: target.
++	self assert: pic cmType equals: CMPolymorphicIC
 +]
 +
 +{ #category : 'tests' }
-+VMSelectorsInZoneTest >> testSelectorOfMethodIsThereAndAnotherIsNot [
++VMUnlinkExpungedClassSendsTest >> testExpungingUnlinksTheSendLinkedForTheClass [
 +
-+	| selector |
-+	selector := self selectorWithHash: 1234.
-+	self jitMethod: (self findMethod: #methodToCompile) selector: selector.
-+	self assert: (cogit methodZone mayHaveSelector: selector).
-+	self deny: (cogit methodZone mayHaveSelector: (self selectorWithHash: 1235))
-+]
++	| class index sendSite |
++	class := self newClassInTable.
++	index := memory rawHashBitsOf: class.
++	sendSite := self linkedSendTo: class.
 +
-+{ #category : 'tests' }
-+VMSelectorsInZoneTest >> testSelectorsAreForgottenWithTheMethods [
++	memory expungeDuplicateAndUnmarkedClasses: true.
 +
-+	| selector |
-+	selector := self selectorWithHash: 1234.
-+	self jitMethod: (self findMethod: #methodToCompile) selector: selector.
-+	cogit methodZone clearCogCompiledCode.
-+	self deny: (cogit methodZone mayHaveSelector: selector)
-+]
-+
-+{ #category : 'tests' }
-+VMSelectorsInZoneTest >> testSelectorsOfSurvivorsAreThereAfterCompaction [
-+
-+	| gone kept method |
-+	gone := self selectorWithHash: 1234.
-+	kept := self selectorWithHash: 1235.
-+	method := self jitMethod: (self findMethod: #methodToCompile) selector: gone.
-+	self jitMethod: (self findMethod: #methodToCompile) selector: kept.
-+	cogit methodZone freeMethod: method.
-+	cogit methodZone planCompaction.
-+	cogit methodZone relocateMethodsPreCompaction.
-+	cogit methodZone compactCompiledCode.
-+	self deny: (cogit methodZone mayHaveSelector: gone).
-+	self assert: (cogit methodZone mayHaveSelector: kept)
-+]
-+
-+{ #category : 'tests' }
-+VMSelectorsInZoneTest >> testSelectorThatBecameAnotherIsThere [
-+
-+	| old new method |
-+	old := self selectorWithHash: 1234.
-+	new := self selectorWithHash: 1235.
-+	method := self jitMethod: (self findMethod: #methodToCompile) selector: old.
-+	memory forward: old to: new.
-+	cogit followForwardedLiteralsIn: method.
-+	self assert: method selector equals: new.
-+	self assert: (cogit methodZone mayHaveSelector: new)
-+]
-diff --git a/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitMegamorphicPICTest.class.st b/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitMegamorphicPICTest.class.st
-index 3a89fd5e8..562fe6f16 100644
---- a/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitMegamorphicPICTest.class.st
-+++ b/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitMegamorphicPICTest.class.st
-@@ -224,3 +224,13 @@ VMSimpleStackBasedCogitMegamorphicPICTest >> testRelinkCallSiteToMegamorphicICCa
- 		assert: machineSimulator instructionPointerRegisterValue
- 		equals: createdPic asInteger + cogit entryOffset
- ]
-+
-+{ #category : 'tests - PIC' }
-+VMSimpleStackBasedCogitMegamorphicPICTest >> testZoneMayHaveSelectorOfMegamorphicIC [
-+
-+	| selector |
-+	selector := memory trueObject.
-+	self deny: (cogit methodZone mayHaveSelector: selector).
-+	cogit cogMegamorphicICSelector: selector numArgs: 1.
-+	self assert: (cogit methodZone mayHaveSelector: selector)
++	self assert: (self targetOfSend: sendSite) equals: sendTrampolineAddress.
++	"This is why: the next class gets the index."
++	self assert: (memory rawHashBitsOf: self newClassInTable) equals: index
 +]
