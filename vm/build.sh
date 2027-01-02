@@ -1,40 +1,25 @@
 #!/bin/bash
-# Build the Pharo VM the way the project's Jenkinsfile does on Linux x86_64 (its docker image, its CMake options,
-# the third-party libraries it downloads, `make install package`), from one commit: as it is ("up") and with the patches.
-# Runs inside the docker image.  None of the patches touches smalltalksrc/, so the C is generated once.
-#   build.sh <work dir> <out dir> [<generated.tar.gz of the x86_64 build>]
-# Every VM goes to <out dir>/<name>/, unpacked from the package: run <name>/pharo.
+# Build the Pharo VM the way the project's Jenkinsfile does on Linux (its docker image, its CMake options, the
+# third-party libraries it downloads, `make install package`), from one commit; then only its library again, once per
+# variant, from generated C that trial.patch has changed.  Every trial is switched by a macro, so nothing of it is left
+# at run time: without macros the patched C is the C of the project.
+#   build.sh <work dir> <out dir> <generated.tar.gz of the project's VM>
+# Every VM goes to <out dir>/<name>/: run <name>/lib/pharo.
 set -eu
 BASE=bba6d0ed7873651cb4e911626de82dc11e96e71a
-HERE=$(cd "$(dirname "$0")" && pwd); WORK=$1; OUT=$2; GIVEN=${3:-}; mkdir -p "$WORK" "$OUT" "$WORK/home"; export HOME=$WORK/home
-OPTS="-DFLAVOUR=CoInterpreter -DPHARO_DEPENDENCIES_PREFER_DOWNLOAD_BINARIES=TRUE -DICEBERG_DEFAULT_REMOTE=httpsUrl"
-JOBS=$(nproc)
+HERE=$(cd "$(dirname "$0")" && pwd); WORK=$1; OUT=$2; mkdir -p "$WORK" "$OUT" "$WORK/home" "$WORK/g"; export HOME=$WORK/home
+OPTS="-DFLAVOUR=CoInterpreter -DPHARO_DEPENDENCIES_PREFER_DOWNLOAD_BINARIES=TRUE -DICEBERG_DEFAULT_REMOTE=httpsUrl -DGENERATE_SOURCES=FALSE"
 gcc --version | head -1; cmake --version | head -1
-git clone -q https://github.com/pharo-project/pharo-vm.git "$WORK/repo"
-source_of() {   # a clone of its own (the image's git is too old for a quiet worktree)
-  git clone -q "$WORK/repo" "$WORK/src/$1"; git -C "$WORK/src/$1" remote set-url origin https://github.com/pharo-project/pharo-vm.git
-  git -C "$WORK/src/$1" checkout -q $BASE
-}
-keep() { local z; z=$(ls "$WORK/b-$1"/build/packages/PharoVM-*-bin.zip | head -1); mkdir -p "$OUT/$1"; unzip -q -o "$z" -d "$OUT/$1"; ls -l "$OUT/$1" "$OUT/$1/lib" | head -40; }
-make_it() {   # <name> <more options>
-  local v=$1; shift
-  { mkdir -p "$WORK/b-$v" && cd "$WORK/b-$v" && cmake $OPTS "$@" "$WORK/src/$v" && make -j"$JOBS" && make install package; } > "$OUT/build-$v.log" 2>&1 || { grep -nE "rror|\*\*\*" "$OUT/build-$v.log" | head -20; tail -n 40 "$OUT/build-$v.log"; exit 1; }
-  cd "$WORK"; keep "$v"
-}
-[ -z "$GIVEN" ] || { mkdir -p "$WORK/g"; tar -C "$WORK/g" -xzf "$GIVEN"; }
-for v in ${VARIANTS:-up huge first inline inline-huge}; do
-  base=${v%-at*}; given=(-DGENERATE_SOURCES=FALSE -DGENERATED_SOURCE_DIR="$WORK/g")
-  source_of $v
-  for p in ${base//-/ }; do [ $p = up ] || git -C "$WORK/src/$v" apply "$HERE/$p.patch"; done
-  if [ $v != $base ]; then      # <patch>-at<n>: the interpreter's code begins n bytes later
-    mkdir -p "$WORK/g-$v"; cp -r "$WORK/g/generated" "$WORK/g-$v/"; given=(-DGENERATE_SOURCES=FALSE -DGENERATED_SOURCE_DIR="$WORK/g-$v")
-    f=$WORK/g-$v/generated/64/vm/src/gcc3x-cointerp.c
-    { printf '%s\n' "__asm__(\".text\\n\\t.skip ${v#*-at}\\n\");"; cat "$WORK/g/generated/64/vm/src/gcc3x-cointerp.c"; } > "$f"; head -1 "$f"
-  fi
-  if [ -d "$WORK/g" ]; then make_it $v "${given[@]}"
-  else
-    make_it $v; f=$(find "$WORK/b-$v" -path '*generated/64/vm/src/cointerp.c' | head -1)
-    mkdir -p "$WORK/g" && cp -r "${f%/64/vm/src/*}" "$WORK/g/" && tar -C "$WORK/g" -czf "$OUT/generated.tar.gz" generated
-  fi
-  nm "$OUT/$v/lib/libPharoVMCore.so" | grep -E ' [tT] interpret$' | sed "s/^/$v /"
-done
+git clone -q https://github.com/pharo-project/pharo-vm.git "$WORK/src"; git -C "$WORK/src" checkout -q $BASE
+tar -C "$WORK/g" -xzf "$3"; C=$WORK/g/generated/64/vm/src/gcc3x-cointerp.c
+mkdir -p "$WORK/b"; cd "$WORK/b"
+{ cmake $OPTS -DGENERATED_SOURCE_DIR="$WORK/g" "$WORK/src" && make -j"$(nproc)" && make install package; } > "$OUT/build.log" 2>&1 || { tail -n 40 "$OUT/build.log"; exit 1; }
+mkdir -p "$OUT/up"; unzip -q -o "$(ls build/packages/PharoVM-*-bin.zip | head -1)" -d "$OUT/up"
+(cd "$(dirname "$C")" && git apply "$HERE/trial.patch"); cp "$C" "$WORK/trial.c"
+while read -r name flags; do
+  [ -n "$name" ] || continue
+  { for f in $flags; do echo "#define ${f/=/ }"; done; cat "$WORK/trial.c"; } > "$C"
+  make PharoVMCore >> "$OUT/build.log" 2>&1 || { tail -n 40 "$OUT/build.log"; exit 1; }
+  cp -r "$OUT/up" "$OUT/$name"; cp "$(find "$WORK/b/build/vm" -name libPharoVMCore.so | head -1)" "$OUT/$name/lib/"
+  for f in scavengeReferentsOfFromOldSpace processWeakSurvivor markAndTrace interpret; do echo "$name $f $(nm -S "$OUT/$name/lib/libPharoVMCore.so" | grep -E " [tT] $f$" | head -1)"; done
+done <<< "$VARIANTS"
