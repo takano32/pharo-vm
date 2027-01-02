@@ -1,0 +1,149 @@
+diff --git a/smalltalksrc/VMMaker/SpurGenerationScavenger.class.st b/smalltalksrc/VMMaker/SpurGenerationScavenger.class.st
+index ea9b083b9..dbf973766 100644
+--- a/smalltalksrc/VMMaker/SpurGenerationScavenger.class.st
++++ b/smalltalksrc/VMMaker/SpurGenerationScavenger.class.st
+@@ -948,8 +948,11 @@ SpurGenerationScavenger >> processWeakSurvivor: weakObj [
+ 	numStrongSlots to: (manager numSlotsOf: weakObj) - 1 do: [ :i | 
+ 		| referent |
+ 		referent := manager fetchPointer: i ofObject: weakObj.
+-		"Referent could be forwarded due to scavenging or a become:, don't assume."
+-		(manager isNonImmediate: referent) ifTrue: [ 
++		"An old referent survives every scavenge but the one of a full GC, which looks at its mark bit. Do not read its
++		 header otherwise (see scavengeReferentsOfFromOldSpace:).
++		 Referent could be forwarded due to scavenging or a become:, don't assume."
++		((manager isReallyYoung: referent) or: [
++			 tenureCriterion = MarkOnTenure and: [ manager isNonImmediate: referent ] ]) ifTrue: [ 
+ 			(manager isForwarded: referent) ifTrue: [ 
+ 				referent := manager followForwarded: referent.
+ 				"weakObj is either young or already in remembered table; no need to check"
+@@ -1135,12 +1138,13 @@ SpurGenerationScavenger >> scavengeLoop [
+ ]
+ 
+ { #category : 'scavenger' }
+-SpurGenerationScavenger >> scavengeReferentsOf: referrer additionalTestingBlock: additionalTestingBlock [
++SpurGenerationScavenger >> scavengeReferentsOf: referrer shouldVisitBlock: shouldVisitBlock additionalTestingBlock: additionalTestingBlock [
+ 	"scavengeReferentsOf: referrer inspects all the pointers in referrer.  If
+ 	 any are new objects, it has them moved to FutureSurvivorSpace, and
+ 	 answers truth. If there are no new referents, it answers falsity. To handle
+ 	 weak arrays, if the referrer is weak only scavenge strong slots and answer
+-	 true so that it won't be removed from the remembered set until later."
++	 true so that it won't be removed from the remembered set until later.
++	 shouldVisitBlock answers whether a referent, which may be immediate or forwarded, is to be looked at."
+ 
+ 	<inline:#always>
+ 
+@@ -1165,7 +1169,7 @@ SpurGenerationScavenger >> scavengeReferentsOf: referrer additionalTestingBlock:
+ 	0 to: numSlots - 1 do:
+ 		[:i| | referent newLocation |
+ 		referent := manager fetchPointer: i ofMaybeForwardedObject: referrer.
+-		(manager isNonImmediate: referent) ifTrue:
++		(shouldVisitBlock value: referent) ifTrue:
+ 			["a forwarding pointer could be because of become: or scavenging."
+ 			 (manager isForwarded: referent) ifTrue:
+ 				[referent := manager followForwarded: referent].
+@@ -1191,8 +1195,13 @@ SpurGenerationScavenger >> scavengeReferentsOfFromOldSpace: referrer [
+ 
+ 	<inline: #never>
+ 
++	"Only young referents are of interest here.  Do not even read the header of an old one: old objects lie all over
++	 the heap, so the read is a likely cache miss, and a large old object has one for every slot.
++	 An old referent may be a forwarder to a young object, due to a become:.  Such a forwarder is in the remembered
++	 set itself (see storePointer:ofForwarder:withValue:), so the young object is scavenged from there."
+ 	^ self 
+ 		scavengeReferentsOf: referrer 
++		shouldVisitBlock: [ :aReferent | manager isReallyYoung: aReferent ]
+ 		additionalTestingBlock: [ :aReferrer :aReferent :foundNewReferentOrIsWeakling | "Do nothing" ].
+ ]
+ 
+@@ -1210,6 +1219,7 @@ SpurGenerationScavenger >> scavengeReferentsOfFromPermSpace: referrer [
+ 	
+ 	returnValue := self
+ 		  scavengeReferentsOf: referrer
++		  shouldVisitBlock: [ :aReferent | manager isNonImmediate: aReferent ]
+ 		  additionalTestingBlock: [ :aReferrer :referent :foundNewReferentOrIsWeakling |
+ 				"We do the comparison like this, because it is important for the speed of the scavenger" 
+ 				((referent > trueObjOop) and: [ referent < permSpaceMinAddress ])
+diff --git a/smalltalksrc/VMMakerTests/VMSpurScavengeWeakTest.class.st b/smalltalksrc/VMMakerTests/VMSpurScavengeWeakTest.class.st
+index 56c08746b..5e9fc49e8 100644
+--- a/smalltalksrc/VMMakerTests/VMSpurScavengeWeakTest.class.st
++++ b/smalltalksrc/VMMakerTests/VMSpurScavengeWeakTest.class.st
+@@ -28,6 +28,36 @@ VMSpurScavengeWeakTest >> testNewWeakObjectShouldHaveClassIndexOfItsClass [
+ 	self assert: classIndex equals: (memory ensureBehaviorHash: ourWeakClass)
+ ]
+ 
++{ #category : 'tests' }
++VMSpurScavengeWeakTest >> testScavengeOldWeakObjectReferencingForwarderToYoungShouldKeepIt [
++
++	"The old referent of a weak object may be a forwarder to a young object: the forwarder is remembered, so the
++	 young object survives, and the weak object still leads to it."
++	| weakObject oldObject youngObject hash arrFrom arrTo |
++	self createWeakArrayClass.
++	weakObject := self newWeakObjectOfSize: 2.
++	memory coInterpreter newMethod: weakObject.
++	memory flushNewSpace.
++	weakObject := memory remapObj: weakObject.
++	oldObject := self newOldSpaceObjectWithSlots: 1.
++	youngObject := self newObjectWithSlots: 1.
++	hash := memory hashBitsOf: youngObject.
++	memory storePointer: 0 ofObject: weakObject withValue: oldObject.
++	memory storePointer: 1 ofObject: weakObject withValue: self newZeroSizedObject.
++	arrFrom := self newArrayWithSlots: 1.
++	arrTo := self newArrayWithSlots: 1.
++	memory storePointer: 0 ofObject: arrFrom withValue: oldObject.
++	memory storePointer: 0 ofObject: arrTo withValue: youngObject.
++	memory become: arrFrom with: arrTo twoWay: false copyHash: false.
++	self assert: (memory isForwarded: oldObject).
++	self assert: (memory isRemembered: oldObject).
++
++	memory doScavenge: 1 "TenureByAge".
++
++	self assert: (memory hashBitsOf: (memory followField: 0 ofObject: weakObject)) equals: hash.
++	self assert: (memory fetchPointer: 1 ofObject: weakObject) equals: memory nilObject
++]
++
+ { #category : 'tests' }
+ VMSpurScavengeWeakTest >> testScavengeOldWeakObjectReferencingNonSurvivorShouldBeNilled [
+ 
+diff --git a/smalltalksrc/VMMakerTests/VMSpurScavengerTest.class.st b/smalltalksrc/VMMakerTests/VMSpurScavengerTest.class.st
+index 232367cae..d76ba409e 100644
+--- a/smalltalksrc/VMMakerTests/VMSpurScavengerTest.class.st
++++ b/smalltalksrc/VMMakerTests/VMSpurScavengerTest.class.st
+@@ -796,6 +796,38 @@ VMSpurScavengerTest >> testUnreferencedObjectGraphShouldNotSurviveScavenge [
+ 	self assertPastSpaceIsEmpty
+ ]
+ 
++{ #category : 'tests-6-scavenge-rememberedset' }
++VMSpurScavengerTest >> testYoungObjectBehindOldForwarderShouldSurviveScavenge [
++
++	"A scavenge does not look into the old objects that a remembered object refers to. If one of them
++	 was turned into a forwarder to a young object, the young object survives, because the forwarder is
++	 remembered itself."
++	| referrer oldObject youngObject otherYoungObject hash arrFrom arrTo |
++	oldObject := self newOldSpaceObjectWithSlots: 1.
++	referrer := self newOldSpaceArrayWithSlots: 2.
++	youngObject := self newObjectWithSlots: 1.
++	hash := memory hashBitsOf: youngObject.
++	otherYoungObject := self newZeroSizedObject.
++	memory storePointer: 0 ofObject: referrer withValue: oldObject.
++	memory storePointer: 1 ofObject: referrer withValue: otherYoungObject.
++	arrFrom := self newArrayWithSlots: 1.
++	arrTo := self newArrayWithSlots: 1.
++	memory storePointer: 0 ofObject: arrFrom withValue: oldObject.
++	memory storePointer: 0 ofObject: arrTo withValue: youngObject.
++	memory become: arrFrom with: arrTo twoWay: false copyHash: false.
++	self assert: (memory isForwarded: oldObject).
++	self assert: (memory isRemembered: oldObject).
++
++	2 timesRepeat: [
++		memory doScavenge: 1 "TenureByAge".
++		youngObject := memory followField: 0 ofObject: oldObject ].
++	youngObject := memory followField: 0 ofObject: referrer.
++
++	self assert: (memory isInNewSpace: youngObject).
++	self assert: youngObject >= memory scavenger pastSpace start.
++	self assert: (memory hashBitsOf: youngObject) equals: hash
++]
++
+ { #category : 'tests-6-scavenge-rememberedset' }
+ VMSpurScavengerTest >> testYoungObjectRememberedFromOldObjectShouldSurviveScanvenge [
+ 

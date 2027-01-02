@@ -4,16 +4,17 @@
   start   how long `eval 1` takes, launch to exit
   counts  the parts of gc.st alone under `perf stat`, with 2 and with 8 repetitions: the difference is 6 repetitions
           (only on runners whose counters can be read)
-GC_PARTS picks the parts, GC_ROUNDS and GC_MINUTES how long gc and ab go on."""
+GC_PARTS picks the parts, GC_ONLY the VMs, GC_ROUNDS and GC_MINUTES how long gc and ab go on."""
 import os, random, re, subprocess, sys, time
 import survey as S
 from survey import sh, OUT, W, VMS, SEED
 ROUNDS = int(os.environ.get("GC_ROUNDS", "8")); MINUTES = float(os.environ.get("GC_MINUTES", "40"))
-NAMES = sorted(d for d in os.listdir(VMS) if os.path.exists(f"{VMS}/{d}/lib/pharo"))
+NAMES = sorted(d for d in os.listdir(VMS) if os.path.exists(f"{VMS}/{d}/lib/pharo") and re.search(os.environ.get("GC_ONLY", "."), d))
 def command(name, args):
     d = f"{VMS}/{name}/lib"
     return f"env HOME={os.environ['HOME']} LD_LIBRARY_PATH={d} SQUEAK_PLUGINS={d} {d}/pharo --headless {W}/image/Pharo.image --no-default-preferences {args}"
-S.vm = lambda name, args, opts="", env="": command(name, args)
+# the VMs that were not picked are there too: survey.py only looks at ours
+S.vm = lambda name, args, opts="", env="": command(name, args) if name in NAMES else "true"
 def note(*a): print(*a, f"{time.time()-S.T:.0f}s", flush=True)
 def shuffled(): return random.sample(NAMES, len(NAMES))
 def rounds(prefix, scripts):
@@ -27,7 +28,7 @@ def ab(): rounds("ab", ["nine.st 30 100"] + (["bundle.st"] if os.environ.get("GC
 def start():
     with open(f"{OUT}/start.tsv", "a") as f:
         for r in range(30):
-            for n in shuffled():
+            for n in [n for n in shuffled() if n.endswith("-at0")]:
                 t0 = time.perf_counter(); o = sh(command(n, "eval 1"), 120, 0); f.write(f"15\t{n}\t{r}\t{time.perf_counter()-t0:.4f}\t{o.strip()[:20]}\n")
     note("start")
 def counts():

@@ -1,31 +1,29 @@
 name: Garbage collector
-# Which reads of the collector can be spared or asked for earlier?  The project's VM against one VM per trial.  The
-# generated C comes from the run UP_C of another branch.  Measurements only; nothing here is meant to be merged.
+# Two changes to the collector, each from its Slang source (vm/skip.patch, vm/once.patch), and both: with the code at
+# four places, and on top of pull request 1291.  The generated C of the project's VM comes from the run UP_C of another
+# branch.  Measurements only; nothing here is meant to be merged.
 on: [push]
 permissions: {contents: read, actions: read}
 env:
   UP_C: '53253247856'
   RAW: https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a
-  VARIANTS: |
-    none
-    skip SKIP_OLD
-    skipyoung SKIP_OLD PF_YOUNG
-    scav4 PF_SCAV AHEAD=4
-    scav8 PF_SCAV AHEAD=8
-    scav16 PF_SCAV AHEAD=16
-    once ONCE
-    mark4 PF_MARK AHEAD=4
-    mark8 PF_MARK AHEAD=8
-    mark16 PF_MARK AHEAD=16
-    mark8once PF_MARK AHEAD=8 ONCE
-    queue8 QUEUE RING=8
-    queue16 QUEUE RING=16
-    queue32 QUEUE RING=32
-    queue64 QUEUE RING=64
-    compact PF_COMP AHEAD=8
-    both SKIP_OLD QUEUE RING=32
 jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy: {matrix: {patch: [skip, once, both]}}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the C in the project's docker image
+        run: |
+          curl -fsSL -o Dockerfile $RAW/docker/ubuntu-amd64/Dockerfile
+          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
+          mkdir -p work vms && chmod 777 work vms
+          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh generate /work /vms ${{ matrix.patch }}
+      - uses: actions/upload-artifact@v4
+        with: {name: "generated-${{ matrix.patch }}", path: "vms/generated-${{ matrix.patch }}.tar.gz"}
   build:
+    needs: generate
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -36,6 +34,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {name: vms-x86_64, path: given, run-id: '${{ env.UP_C }}', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "generated-*", path: given, merge-multiple: true}
       - name: Build the VMs in the project's docker image
         run: |
           image=ubuntu-amd64; [ "$(uname -m)" != aarch64 ] || image=ubuntu-arm64
@@ -44,30 +44,90 @@ jobs:
           mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
           tar -C given -xzf given/vms.tar.gz vms/generated.tar.gz
           mkdir -p work vms && chmod 777 work vms
-          docker run --rm -e VARIANTS -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh /work /vms /here/given/vms/generated.tar.gz
+          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh build /work /vms /here/given/vms/generated.tar.gz /here/given
           XZ_OPT=-T0 tar -cJf vms.tar.xz vms
       - uses: actions/upload-artifact@v4
         with: {name: "vms-${{ matrix.os }}", path: vms.tar.xz}
   measure:
     needs: build
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 200
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        box: [1, 2, 3, 4, 5, 6, 7, 8]
-        exclude: [{os: ubuntu-24.04-arm, box: 5}, {os: ubuntu-24.04-arm, box: 6}, {os: ubuntu-24.04-arm, box: 7}, {os: ubuntu-24.04-arm, box: 8}]
+        box: [11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        exclude:
+          - {os: ubuntu-24.04-arm, box: 15}
+          - {os: ubuntu-24.04-arm, box: 16}
+          - {os: ubuntu-24.04-arm, box: 17}
+          - {os: ubuntu-24.04-arm, box: 18}
+          - {os: ubuntu-24.04-arm, box: 20}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {name: "vms-${{ matrix.os }}", path: .}
-      - name: Measure
-        env: {SURVEY_SEED: "${{ matrix.box }}", GC_MINUTES: "50"}
+      - name: Measure (the boxes from 19 on take the VMs with pull request 1291)
+        env:
+          SURVEY_SEED: "${{ matrix.box }}"
+          GC_MINUTES: "70"
+          GC_BUNDLE: "1"
+          GC_PARTS: gc,ab,start,counts
+          GC_ONLY: "${{ matrix.box >= 19 && '-inline-at' || '(up|skip|once|both)-at' }}"
         run: |
           [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
           tar -xJf vms.tar.xz
           SURVEY_OUT="$PWD/out" SURVEY_VMS="$PWD/vms" python3 gc.py
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "gc-${{ matrix.os }}-${{ matrix.box }}", path: out}
+        with: {name: "${{ matrix.box >= 19 && 'inline' || 'gc' }}-${{ matrix.os }}-${{ matrix.box }}", path: out}
+  image-tests:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        vm: [up, skip, once, both]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: "vms-${{ matrix.os }}", path: .}
+      - name: Objects changed by become between many collections, then the image's tests, as the project's Jenkinsfile runs them
+        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
+        run: |
+          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
+          tar -xJf vms.tar.xz; mkdir runTests; cd runTests
+          wget -q -O - https://get.pharo.org/64/140 | bash
+          cp -a ../vms/${{ matrix.vm }}-at0/. .
+          for s in 1 2 3; do timeout 1200 ./pharo Pharo.image st --quit ../bench/stress.st 200 $s 2>&1 | head -20; done | tee ../stress.txt
+          curl -fsSL -o patch.st $RAW/scripts/patchPharoPreTests.st
+          ./pharo --logLevel=4 Pharo.image st --save --quit patch.st
+          timeout 3600 ./pharo --logLevel=4 Pharo.image test --junit-xml-output --stage-name gc '.*' > ../tests.txt 2>&1 || echo "ended with $?"
+          tail -5 ../tests.txt
+          tar -czf ../tests.tar.gz *.xml ../tests.txt ../stress.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "tests-${{ matrix.os }}-${{ matrix.vm }}", path: tests.tar.gz}
+  vm-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [up, skip, once]
+    steps:
+      - uses: actions/checkout@v4
+      - name: The VM's own tests
+        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3 uuid-dev libssl-dev libtool automake
+          bash vm/image.sh libraries libs
+          case ${{ matrix.what }} in up) bash vm/image.sh image vmmaker;; *) bash vm/image.sh image vmmaker vm/${{ matrix.what }}.patch;; esac
+          cp libs/*.so vmmaker/; mkdir results; cd vmmaker; export LD_LIBRARY_PATH=$PWD
+          for p in VMMakerTests Slang-Tests; do timeout 3600 ./vm/pharo --headless --logLevel=4 VMMaker.image test --junit-xml-output $p > ../results/$p.txt 2>&1 || echo "$p ended with $?"; tail -n 3 ../results/$p.txt | cut -c1-300; done
+          tar -czf ../results/xml.tar.gz *.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "vm-tests-${{ matrix.what }}", path: results}

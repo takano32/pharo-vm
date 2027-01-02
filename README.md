@@ -2,10 +2,12 @@
 
 Measurements only; nothing here is meant to be merged.
 
-- `vm/build.sh` builds the VM (pharo-project/pharo-vm, Linux) the way the project's Jenkinsfile does, and then its
-  library once per trial, from generated C changed by `vm/trial.patch`.  The macros: `SKIP_OLD` (a scavenge does not read
-  the headers of old referents), `PF_SCAV`, `PF_MARK`, `PF_COMP` (prefetch the headers of referents `AHEAD` slots on),
-  `ONCE` (large objects are not scanned a second time), `QUEUE` (referents wait in a ring of `RING` entries between the
-  prefetch and the mark).
-- `gc.py` runs on one machine and times them with `bench/gc.st`; its first lines say what each part does.  It uses the
-  helpers of `survey.py` (from the branch measure/cpu-survey).
+- `vm/skip.patch`: a scavenge does not read the headers of old referents.  `vm/once.patch`: a large object whose
+  marking was suspended is not scanned a second time.
+  The commit 305d3a1 (run 53262919861) has the trials
+  they were chosen from.
+- `vm/build.sh` builds the VMs (pharo-project/pharo-vm, Linux) the way the project's Jenkinsfile does; `vm/image.sh`
+  makes the image with the VM's own tests.
+- `gc.py` runs on one machine and times the VMs with `bench/gc.st`, `bench/nine.st` and `bench/bundle.st`; its first
+  lines say what each part does.  It uses the helpers of `survey.py` (from the branch measure/cpu-survey).
+- `bench/stress.st` changes objects with become: between many collections and compares them with a model.

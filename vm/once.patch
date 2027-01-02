@@ -1,0 +1,118 @@
+diff --git a/smalltalksrc/VMMaker/SpurMemoryManager.class.st b/smalltalksrc/VMMaker/SpurMemoryManager.class.st
+index 238531165..002e3d89c 100644
+--- a/smalltalksrc/VMMaker/SpurMemoryManager.class.st
++++ b/smalltalksrc/VMMaker/SpurMemoryManager.class.st
+@@ -9257,7 +9257,7 @@ SpurMemoryManager >> markLoopFrom: objOop [
+ 	 markLoopFrom: objOop while: aBlock"
+ 
+ 	<inline: true>
+-	| objToScan field index numStrongSlots scanLargeObject |
++	| objToScan scannedObject field index numStrongSlots scanLargeObject |
+ 	"Now scan the object, and any remaining objects on the mark stack."
+ 	objToScan := objOop.
+ 	"To avoid overflowing the mark stack when we encounter large objects, we
+@@ -9294,15 +9294,21 @@ SpurMemoryManager >> markLoopFrom: objOop [
+ 							         ofObject: objToScan
+ 							         withInitialValue: field ].
+ 					((self isPermanent: field) not and: [self markAndShouldScan: field]) ifTrue: [
+-						index > 0 ifTrue: [
+-							(self topOfObjStack: markStack) ~= objToScan ifTrue: [
+-								self push: objToScan onObjStack: markStack ].
+-							self push: (self integerObjectOf: index) onObjStack: markStack ].
++						index > 0
++							ifTrue: [
++								(self topOfObjStack: markStack) ~= objToScan ifTrue: [
++									self push: objToScan onObjStack: markStack ].
++								self push: (self integerObjectOf: index) onObjStack: markStack ]
++							ifFalse: [ "that was the last slot: do not come back to this object"
++								(self topOfObjStack: markStack) = objToScan ifTrue: [
++									self popObjStack: markStack ] ].
+ 						objToScan := field.
+ 						index := -1 ] ] ].
+ 			index >= 0 ifTrue: [ "if loop terminated without finding an unmarked referent, switch to top of stack."
++				"If the scan was suspended, the object itself is there: drop it, lest all its slots be scanned again."
++				scannedObject := objToScan.
+ 				objToScan := self popObjStack: markStack.
+-				objToScan = objOop ifTrue: [
++				objToScan = scannedObject ifTrue: [
+ 					objToScan := self popObjStack: markStack ] ] ]
+ 		ifFalse: [ "scanning a small object. scan, marking, pushing unmarked referents, then switch to the top of the stack."
+ 			index := numStrongSlots.
+diff --git a/smalltalksrc/VMMakerTests/VMSpurOldSpaceGarbageCollectorTest.class.st b/smalltalksrc/VMMakerTests/VMSpurOldSpaceGarbageCollectorTest.class.st
+index d4f7c42f8..93cf21421 100644
+--- a/smalltalksrc/VMMakerTests/VMSpurOldSpaceGarbageCollectorTest.class.st
++++ b/smalltalksrc/VMMakerTests/VMSpurOldSpaceGarbageCollectorTest.class.st
+@@ -665,6 +665,73 @@ VMSpurOldSpaceGarbageCollectorTest >> testEphemeronsWithSameKeyNewSpaceOldSpace
+ 	self assert: ({ ephemeronObjectOopOne. ephemeronObjectOopTwo } includes: memory dequeueMourner)
+ ]
+ 
++{ #category : 'tests' }
++VMSpurOldSpaceGarbageCollectorTest >> testEverythingReachableFromLargeObjectsIsMarked [
++
++	"Large objects are scanned in slices, and the fields found wait for their turn. Everything that is reachable has to
++	 be marked all the same, while the mark stack grows by several pages, and nothing else."
++	| root size freeSpace unreachable |
++	size := objectStackLimit * 3 + 1.
++	root := self newOldSpaceArrayWithSlots: size.
++	self keepObjectInVMVariable1: root.
++	0 to: size - 1 do: [ :i | | row leaf |
++		"every tenth row is a large object itself"
++		row := self newOldSpaceArrayWithSlots: (i \\ 10 = 0 ifTrue: [ memory traceImmediatelySlotLimit + i ] ifFalse: [ 3 ]).
++		memory storePointer: i ofObject: root withValue: row.
++		leaf := self newOldSpaceArrayWithSlots: 1.
++		memory storePointer: 0 ofObject: leaf withValue: (memory integerObjectOf: i).
++		memory storePointer: 0 ofObject: row withValue: leaf.
++		memory storePointer: 1 ofObject: row withValue: root.
++		memory storePointer: 2 ofObject: row withValue: (i = 0
++			ifTrue: [ memory nilObject ]
++			ifFalse: [ memory fetchPointer: i - 1 ofObject: root ]) ].
++	memory fullGC.
++	freeSpace := memory bytesLeftInOldSpace.
++	unreachable := self newOldSpaceArrayWithSlots: 200.
++	memory storePointer: 0 ofObject: unreachable withValue: self keptObjectInVMVariable1.
++	self assert: memory bytesLeftInOldSpace < freeSpace.
++
++	memory fullGC.
++
++	self assert: memory bytesLeftInOldSpace equals: freeSpace.
++	self assert: memory allObjectsUnmarked.
++	self assert: (memory isEmptyObjStack: memory markStack).
++	root := self keptObjectInVMVariable1.
++	0 to: size - 1 do: [ :i | | row |
++		row := memory fetchPointer: i ofObject: root.
++		self assert: (memory fetchPointer: 0 ofObject: (memory fetchPointer: 0 ofObject: row)) equals: (memory integerObjectOf: i).
++		self assert: (memory fetchPointer: 1 ofObject: row) equals: root ]
++]
++
++{ #category : 'tests' }
++VMSpurOldSpaceGarbageCollectorTest >> testForwardersInLargeObjectAreFollowedByFullGC [
++
++	"Every field of a large object holds a forwarder: marking stores the targets, whatever the order."
++	| large size arrFrom arrTo |
++	size := memory traceImmediatelySlotLimit * 2 + 1.
++	large := self newOldSpaceArrayWithSlots: size.
++	self keepObjectInVMVariable1: large.
++	arrFrom := self newOldSpaceArrayWithSlots: size.
++	arrTo := self newOldSpaceArrayWithSlots: size.
++	0 to: size - 1 do: [ :i | | from to |
++		from := self newOldSpaceObjectWithSlots: 1.
++		to := self newOldSpaceArrayWithSlots: 1.
++		memory storePointer: 0 ofObject: to withValue: (memory integerObjectOf: i).
++		memory storePointer: i ofObject: large withValue: from.
++		memory storePointer: i ofObject: arrFrom withValue: from.
++		memory storePointer: i ofObject: arrTo withValue: to ].
++	memory become: arrFrom with: arrTo twoWay: false copyHash: false.
++	self assert: (memory isForwarded: (memory fetchPointer: size - 1 ofObject: large)).
++
++	memory fullGC.
++
++	large := self keptObjectInVMVariable1.
++	0 to: size - 1 do: [ :i | | target |
++		target := memory fetchPointer: i ofObject: large.
++		self deny: (memory isForwarded: target).
++		self assert: (memory fetchPointer: 0 ofObject: target) equals: (memory integerObjectOf: i) ]
++]
++
+ { #category : 'tests' }
+ VMSpurOldSpaceGarbageCollectorTest >> testGrowOldSpace [
+ 
