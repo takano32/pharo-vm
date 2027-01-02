@@ -1,5 +1,5 @@
 #!/bin/bash
-# One runner: the VM as the project has it (again) and the VM with the change (fix), each with the interpreter at four
+# One runner: the VM as the project has it (again) and the VM with the change (fix, and moved: see vm/build.sh), each with the interpreter at four
 # places (vm/build.sh), do the nine small tasks of nine-bench.st in turns, ROUNDS times.
 #   compare.sh <dir with the VMs> <out dir>
 set -eu
@@ -19,7 +19,7 @@ run() {   # <arm> <log without .log> <job>; ZONE: the size of the code zone, whe
 }
 for r in $(seq "${ROUNDS:-12}"); do
   for n in $(shuf -e 0 16 32 48); do
-    for a in $([ $((r % 2)) = 0 ] && echo again fix || echo fix again); do run $a-at$n "$OUT/nine:$a-at$n-$r" nine; done
+    for a in $(shuf -e again fix moved); do run $a-at$n "$OUT/nine:$a-at$n-$r" nine; done
   done
 done
 rm -rf "$OUT/maps"; cd "$OUT"; tar -czf samples.tar.gz *.samples; rm -f *.samples; for f in *:*; do mv "$f" "${f/:/@}"; done
