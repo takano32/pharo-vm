@@ -1,8 +1,7 @@
 #!/bin/bash
-# One runner: the same work with code zones of several sizes, in turns, ROUNDS times.
+# One runner: the same work before and after the change, in turns, ROUNDS times.
 #   compare.sh <dir with the VMs> <out dir>
-# An arm is <VM>-<size>: again = the VM as the project has it, fix = with the three repairs (vm/fix.patch), lazy = fix without
-# the filling of the whole zone with stop instructions at the start (vm/lazy.patch).  "default" gives no --codeSize.
+# An arm is <VM>-<size of the code zone>.  "default" gives no --codeSize.
 # ide = browsers, then saving, then recompiling in one session, so that the later ones find the zone full.
 set -eu
 VMS=$(realpath "$1"); mkdir -p "$2"; OUT=$(realpath "$2"); B=$(cd "$(dirname "$0")" && pwd); W=$(mktemp -d)
@@ -13,9 +12,9 @@ unzip -q "$W/i.zip" -d "$W/image"; mv "$W"/image/*.image "$W/image/Pharo.image";
 run() {   # <arm> <job> <round>
   local d=$VMS/${1%-*}/lib zone=${1##*-} log="$OUT/$2@$1-$3" r=$W/run
   [ $zone = default ] && zone= || zone=--codeSize=$zone
-  if [ $2 = start ]; then python3 "$B/start.py" 20 "$W/memory.so" "$W/image" "$d/pharo" $zone > "$log.log"; return; fi
+  if [ $2 = start ]; then python3 "$B/start.py" 10 "$W/memory.so" "$W/image" "$d/pharo" $zone > "$log.log"; return; fi
   case $2 in
-    nine) set -- st --quit "$B/nine-bench.st" 40 20 ;;
+    nine) set -- st --quit "$B/nine-bench.st" 10 20 ;;
     collect) set -- st --quit "$B/collect.st" ;;
     ide) set -- st --quit "$B/jobs-pharo.st" "$OUT/maps" browser save compiler ;;
     *) set -- st --quit "$B/jobs-pharo.st" "$OUT/maps" $2 ;;
@@ -24,12 +23,8 @@ run() {   # <arm> <job> <round>
   ( cd "$r"; env LD_LIBRARY_PATH="$d" SQUEAK_PLUGINS="$d" PCTIME_OUT="$log.samples" MEMORY_OUT="$log.memory" LD_PRELOAD="$W/pctime.so:$W/memory.so" timeout 900 "$d/pharo" --headless $zone Pharo.image --no-default-preferences "$@" ) > "$log.log" 2>&1 < /dev/null || echo "ended with $?" | tee -a "$log.log"
 }
 python3 "$B/start.py" 3 "$W/memory.so" "$W/image" "$VMS/fix/lib/pharo"
-for r in $(seq "${ROUNDS:-2}"); do
-  for a in $(shuf -e fix-default fix-2m fix-4m fix-8m fix-16m); do
-    for job in start browser save compiler ide tests collect nine; do run $a $job $r; done
-  done
-  for a in $(shuf -e lazy-default lazy-4m lazy-8m lazy-16m again-default again-4m again-8m); do
-    for job in start ide; do run $a $job $r; done
-  done
+for r in $(seq "${ROUNDS:-4}"); do
+  for a in $(shuf -e before-default fix-default); do for job in start browser save compiler ide tests nine; do run $a $job $r; done; done
+  for a in $(shuf -e before-8m fix-8m); do for job in compiler ide; do run $a $job $r; done; done
 done
 rm -rf "$OUT/maps"; cd "$OUT"; tar -czf samples.tar.gz *.samples; rm -f *.samples
