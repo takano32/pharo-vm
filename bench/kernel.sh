@@ -5,7 +5,7 @@
 set -eu
 VMS=$(realpath "$1"); mkdir -p "$2"; OUT=$(realpath "$2"); W=$(mktemp -d); cd "$W"
 git clone -q https://github.com/linux-pharo/linux-pharo.git; cd linux-pharo; git checkout -q origin/measure-install
-sed -i 's/^LLVM2PHARO_REF=.*/LLVM2PHARO_REF=e2c2148af80872fe75f3e07cf30fa67bd816bf99/' versions.lock
+sed -i 's/^LLVM2PHARO_REF=.*/LLVM2PHARO_REF=1fcfe8dcec5e51b7baa7d5f0e8b1d9365eea0b4b/' versions.lock
 ./build.sh fetch > "$OUT/fetch.log" 2>&1; ./build.sh build; ./build.sh boot > "$OUT/boot.log" 2>&1 || tail -5 "$OUT/boot.log"
 export LLVM2PHARO_LIBLLVM=$(ls /usr/lib/llvm-21/lib/libLLVM.so.21.1 | head -1) LLVM2PHARO_ROOT=$PWD/work/llvm2pharo LINUX_PHARO_SRC=$PWD/src
 export LINUX_PHARO_BITCODE=$PWD/work/build/vmlinux.bc LINUX_PHARO_SECTIONS=$PWD/work/build/arch/pharo/kernel/vmlinux.sections LINUX_PHARO_INITRD=$PWD/work/user/initramfs.cpio
