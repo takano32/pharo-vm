@@ -238,19 +238,16 @@ index 238531165..d46af1573 100644
  	hash = 0 ifTrue:
 diff --git a/smalltalksrc/VMMakerTests/VMSelectorsInZoneTest.class.st b/smalltalksrc/VMMakerTests/VMSelectorsInZoneTest.class.st
 new file mode 100644
-index 000000000..651caa6a1
+index 000000000..3aaa09f70
 --- /dev/null
 +++ b/smalltalksrc/VMMakerTests/VMSelectorsInZoneTest.class.st
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,87 @@
 +"
 +I check the answer of the code zone to the question whether a method or PIC in it has a selector, which spares Cogit>>unlinkSendsOf:isMNUSelector: a visit to every method. `No` has to be true whatever happened to the methods and the selectors; `yes` may be wrong.
 +"
 +Class {
 +	#name : 'VMSelectorsInZoneTest',
 +	#superclass : 'VMPrimitiveCallAbstractTest',
-+	#pools : [
-+		'VMMethodCacheConstants'
-+	],
 +	#category : 'VMMakerTests-JitTests',
 +	#package : 'VMMakerTests',
 +	#tag : 'JitTests'
@@ -271,18 +268,6 @@ index 000000000..651caa6a1
 +	^ selector
 +]
 +
-+{ #category : 'helpers' }
-+VMSelectorsInZoneTest >> setUpMegamorphicIC [
-+	"What the prototype of a megamorphic PIC is generated from."
-+
-+	interpreter moveMethodCacheToMemoryAt: (memory memoryManager allocate:
-+			 MethodCacheEntrySize * MethodCacheSize * (interpreter sizeof: #sqInt)).
-+	interpreter
-+		specialSelectorArray: (self newOldSpaceObjectWithSlots: 2);
-+		specialSelector: 0 put: memory falseObject.
-+	cogit generateMegamorphicICPrototype
-+]
-+
 +{ #category : 'tests' }
 +VMSelectorsInZoneTest >> testEmptyZoneHasNoSelector [
 +
@@ -294,16 +279,6 @@ index 000000000..651caa6a1
 +	"It has no hash in a header."
 +
 +	self assert: (cogit methodZone mayHaveSelector: (memory integerObjectOf: 7))
-+]
-+
-+{ #category : 'tests' }
-+VMSelectorsInZoneTest >> testSelectorOfMegamorphicPICIsThere [
-+
-+	| selector |
-+	selector := self selectorWithHash: 1234.
-+	self setUpMegamorphicIC.
-+	cogit cogMegamorphicICSelector: selector numArgs: 1.
-+	self assert: (cogit methodZone mayHaveSelector: selector)
 +]
 +
 +{ #category : 'tests' }
@@ -353,4 +328,22 @@ index 000000000..651caa6a1
 +	cogit followForwardedLiteralsIn: method.
 +	self assert: method selector equals: new.
 +	self assert: (cogit methodZone mayHaveSelector: new)
++]
+diff --git a/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitMegamorphicPICTest.class.st b/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitMegamorphicPICTest.class.st
+index 3a89fd5e8..562fe6f16 100644
+--- a/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitMegamorphicPICTest.class.st
++++ b/smalltalksrc/VMMakerTests/VMSimpleStackBasedCogitMegamorphicPICTest.class.st
+@@ -224,3 +224,13 @@ VMSimpleStackBasedCogitMegamorphicPICTest >> testRelinkCallSiteToMegamorphicICCa
+ 		assert: machineSimulator instructionPointerRegisterValue
+ 		equals: createdPic asInteger + cogit entryOffset
+ ]
++
++{ #category : 'tests - PIC' }
++VMSimpleStackBasedCogitMegamorphicPICTest >> testZoneMayHaveSelectorOfMegamorphicIC [
++
++	| selector |
++	selector := memory trueObject.
++	self deny: (cogit methodZone mayHaveSelector: selector).
++	cogit cogMegamorphicICSelector: selector numArgs: 1.
++	self assert: (cogit methodZone mayHaveSelector: selector)
 +]
