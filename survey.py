@@ -78,6 +78,18 @@ def far():
     sh(f"cd {W}/jp && ./jitplace grid compiled 0 262144 64 24 24 8 100000 7 > {OUT}/far/loop-moved.tsv; ./jitplace grid compiled 0 0 8 24 262168 64 100000 7 > {OUT}/far/callee-moved.tsv; wc -l {OUT}/far/*.tsv", 900)
     for name, env in (("plain", ""), ("beat", "JITPLACE_BEAT_US=2000"), ("sled", "JITPLACE_BEAT_US=2000 JITPLACE_SLED=1")):
         sh(f"cd {W}/jp && for i in $(seq 64); do {env} ./jitplace grid compiled 0 0 8 24 24 8 200000 11 | tail -1; done > {OUT}/far/launches-{name}.tsv; wc -l {OUT}/far/launches-{name}.tsv", 900, 200)
+    # Is the loop slower while the other logical processor of its core is busy? The loop stays on processor 0
+    # (JITPLACE_CPU=0): 64 launches with nothing else running, with a busy loop on the sibling of processor 0, and
+    # with one on a processor of another core.
+    siblings = sh("cat /sys/devices/system/cpu/cpu0/topology/thread_siblings_list 2>/dev/null", show=0).strip().replace("-", ",").split(",")
+    sibling = next((c for c in siblings if c not in ("", "0")), "")
+    other = next((str(c) for c in range(1, os.cpu_count() or 1) if str(c) not in siblings), "")
+    for name, busy in (("quiet", ""), ("sibling-busy", sibling), ("other-busy", other)):
+        if name != "quiet" and not busy: continue
+        # the busy loop is the background job itself (taskset becomes it) and keeps none of our pipes, so that it can be stopped
+        spin = f"taskset -c {busy} sh -c 'while :; do :; done' > /dev/null 2>&1 < /dev/null & spin=$!; " if busy else ""
+        sh(f"{spin}cd {W}/jp; for i in $(seq 64); do JITPLACE_CPU=0 ./jitplace grid compiled 0 0 8 24 24 8 200000 11 | tail -1; done > {OUT}/far/launches-{name}.tsv"
+           + ("; kill $spin" if busy else "") + f"; wc -l {OUT}/far/launches-{name}.tsv", 900, 200)
     sh(f"cd {W}/jp && ./jitplace calib | tee -a {OUT}/far/calib.tsv", show=200)
 
 # ---------------------------------------------------------------- ab
