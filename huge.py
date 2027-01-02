@@ -18,12 +18,15 @@ ROUNDS = int(os.environ.get("SURVEY_ROUNDS", "8"))
 # launcher sets before it becomes the VM: hh and h0 are the same binary.  f1 asks only for the spaces made at the start.
 # n0 and n1 are aa and hh with pharo-vm's pull request 1291 (GCC may inline the VM's own functions).
 CONFIGS = {"aa": ("up", 0), "hh": ("huge", 0), "h0": ("huge", 1), "f1": ("first", 0), "n0": ("inline", 0), "n1": ("inline-huge", 0)}
+# u0..u48, v0..v48: the VM without and with the change, its interpreter's code moved by 0, 16, 32 and 48 bytes.
+CONFIGS.update({f"{l}{n}": (f"{v}-at{n}", 0) for l, v in (("u", "up"), ("v", "huge")) for n in (0, 16, 32, 48)})
 IMAGES = {"15": "image", "14": "image14", "small": "small"}
 IMAGE14 = "https://files.pharo.org/image/140/latest-64.zip"
 def command(label, image, args):
     name, off = CONFIGS[label]; d = f"{VMS}/{name}/lib"
     return f"env HOME={os.environ['HOME']} LD_LIBRARY_PATH={d} SQUEAK_PLUGINS={d} /tmp/thp {off} {d}/pharo --headless {W}/{IMAGES[image]}/Pharo.image {'' if image == 'small' else '--no-default-preferences'} {args}"
 S.vm = lambda name, args, opts="", env="": command(next(l for l in CONFIGS if CONFIGS[l][0] == name), "15", args)
+FIRST = next(l for l in CONFIGS if os.path.exists(f"{VMS}/{CONFIGS[l][0]}/pharo"))
 def note(*a): print(*a, f"{time.time()-S.T:.0f}s", flush=True)
 def shuffled(labels): return random.sample(labels, len(labels))
 def holds(pid):
@@ -36,12 +39,18 @@ def holds(pid):
     return "\t".join(f"{k}={seen[k]}" for k in sorted(seen))
 def launch(label, image, args): return subprocess.Popen(["bash", "-c", "exec " + command(label, image, args)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 
-def ab(prefix="ab", labels=tuple(CONFIGS), rounds=ROUNDS):
+def ab(prefix="ab", labels=("aa", "hh", "h0", "f1", "n0", "n1"), rounds=ROUNDS):
     for r in range(rounds):
         for l in shuffled(list(labels)):
             o = sh(command(l, "15", f"st --quit {W}/bench/nine.st 30 100"), 900, 0) + sh(command(l, "15", f"st --quit {W}/bench/bundle.st"), 900, 0)
             open(f"{OUT}/t/{prefix}-{l}-{r}.txt", "w").write(o)
         note(prefix, r)
+def places():
+    """Where the compiler put the interpreter moves its loops by several percent: every place against every place."""
+    labels = [l for l in CONFIGS if CONFIGS[l][0].split("-at")[1:]]
+    for r in range(ROUNDS):
+        for l in shuffled(labels): open(f"{OUT}/t/places-{l}-{r}.txt", "w").write(sh(command(l, "15", f"st --quit {W}/bench/nine.st 30 100"), 900, 0))
+        note("places", r)
 def start(prefix="", labels=("aa", "hh", "h0", "n0", "n1"), rounds=40, images=tuple(IMAGES)):
     with open(f"{OUT}/start.tsv", "a") as f:
         for image in images:
@@ -129,8 +138,8 @@ if __name__ == "__main__":
     sh(f"gcc -O2 -o /tmp/thp {W}/bench/thp.c")
     S.fetch()
     sh(f"mkdir -p image14 && cd image14 && [ -e Pharo.image ] || {{ curl -fsSL -o i.zip {IMAGE14} && unzip -q -o i.zip && mv *.image Pharo.image && mv *.changes Pharo.changes; }}; ls -l | head")
-    if not sh(command("hh", "15", "eval '6 * 7'")).strip().endswith("42"): sys.exit("the VM does not start: nothing to measure")
-    sh(command("hh", "14", "eval \"SystemVersion current printString\"")); sh(command("hh", "15", "eval \"SystemVersion current printString\""))
+    if not sh(command(FIRST, "15", "eval '6 * 7'")).strip().endswith("42"): sys.exit("the VM does not start: nothing to measure")
+    sh(command(FIRST, "14", "eval \"SystemVersion current printString\"")); sh(command(FIRST, "15", "eval \"SystemVersion current printString\""))
     for part in PARTS:
         try: globals()[part]()
         except Exception as e: note(part, "failed:", repr(e))

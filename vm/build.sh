@@ -21,18 +21,19 @@ make_it() {   # <name> <more options>
   { mkdir -p "$WORK/b-$v" && cd "$WORK/b-$v" && cmake $OPTS "$@" "$WORK/src/$v" && make -j"$JOBS" && make install package; } > "$OUT/build-$v.log" 2>&1 || { tail -n 80 "$OUT/build-$v.log"; exit 1; }
   cd "$WORK"; keep "$v"
 }
-source_of up
-if [ -z "$GIVEN" ]; then
-  make_it up
-  f=$(find "$WORK/b-up" -path '*generated/64/vm/src/cointerp.c' | head -1)
-  mkdir -p "$WORK/g" && cp -r "${f%/64/vm/src/*}" "$WORK/g/" && tar -C "$WORK/g" -czf "$OUT/generated.tar.gz" generated
-else
-  mkdir -p "$WORK/g" && tar -C "$WORK/g" -xzf "$GIVEN"
-  make_it up -DGENERATE_SOURCES=FALSE -DGENERATED_SOURCE_DIR="$WORK/g"
-fi
-for v in huge first inline inline-huge; do
+[ -z "$GIVEN" ] || { mkdir -p "$WORK/g"; tar -C "$WORK/g" -xzf "$GIVEN"; }
+for v in ${VARIANTS:-up huge first inline inline-huge}; do
+  base=${v%-at*}; given=(-DGENERATE_SOURCES=FALSE -DGENERATED_SOURCE_DIR="$WORK/g")
   source_of $v
-  for p in ${v//-/ }; do git -C "$WORK/src/$v" apply "$HERE/$p.patch"; done
-  make_it $v -DGENERATE_SOURCES=FALSE -DGENERATED_SOURCE_DIR="$WORK/g"
+  for p in ${base//-/ }; do [ $p = up ] || git -C "$WORK/src/$v" apply "$HERE/$p.patch"; done
+  if [ $v != $base ]; then      # <patch>-at<n>: the interpreter's code begins n bytes later
+    mkdir -p "$WORK/g-$v"; cp -r "$WORK/g/generated" "$WORK/g-$v/"; given=(-DGENERATE_SOURCES=FALSE -DGENERATED_SOURCE_DIR="$WORK/g-$v")
+    sed -i "1i __asm__(\".text\\n\\t.skip ${v#*-at}\\n\");" "$WORK/g-$v/generated/64/vm/src/gcc3x-cointerp.c"
+  fi
+  if [ -d "$WORK/g" ]; then make_it $v "${given[@]}"
+  else
+    make_it $v; f=$(find "$WORK/b-$v" -path '*generated/64/vm/src/cointerp.c' | head -1)
+    mkdir -p "$WORK/g" && cp -r "${f%/64/vm/src/*}" "$WORK/g/" && tar -C "$WORK/g" -czf "$OUT/generated.tar.gz" generated
+  fi
+  nm "$OUT/$v/lib/libPharoVMCore.so" | grep -E ' [tT] interpret$' | sed "s/^/$v /"
 done
-grep -c MADV "$WORK"/src/*/src/unix/memoryUnix.c || true

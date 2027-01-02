@@ -1,62 +1,55 @@
 name: Huge pages
-# The VMs that the run BUILT_IN of this workflow built (commit 713141e), on x86_64: that run has the numbers of aarch64,
-# but its x86_64 runners lacked libpcre3, so no image started there.  Measurements only; nothing here is meant to be merged.
+# Does the change slow the interpreter's loops, or only move them?  The VM without and with it, each with the
+# interpreter's code at four places (vm/build.sh, VARIANTS).  The generated C comes from the run BUILT_IN (commit
+# 713141e), and the runs 53253247856 and 53254850422 have everything else.  Measurements only; nothing here is meant to be merged.
 on: [push]
 permissions: {contents: read, actions: read}
-env: {BUILT_IN: '53253247856'}
+env:
+  BUILT_IN: '53253247856'
+  VARIANTS: up-at0 up-at16 up-at32 up-at48 huge-at0 huge-at16 huge-at32 huge-at48
 jobs:
-  measure:
+  build:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        include: [{os: ubuntu-24.04, image: ubuntu-amd64}, {os: ubuntu-24.04-arm, image: ubuntu-arm64}]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-x86_64, path: given, run-id: '${{ env.BUILT_IN }}', github-token: '${{ github.token }}'}
+      - name: Build the VMs in the project's docker image, and start an image with the last
+        run: |
+          curl -fsSL -o Dockerfile https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a/docker/${{ matrix.image }}/Dockerfile
+          sed -i 's|^FROM arm64v8/ubuntu as|FROM arm64v8/ubuntu:22.04 as|' Dockerfile
+          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
+          tar -C given -xzf given/vms.tar.gz vms/generated.tar.gz
+          mkdir -p work vms && chmod 777 work vms
+          docker run --rm -e VARIANTS -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh /work /vms /here/given/vms/generated.tar.gz
+          tar -czf vms.tar.gz vms
+          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
+          SURVEY_OUT="$PWD/out" SURVEY_VMS="$PWD/vms" HUGE_PARTS=none python3 huge.py
+      - uses: actions/upload-artifact@v4
+        with: {name: "vms-places-${{ matrix.image }}", path: vms.tar.gz}
+  places:
+    needs: build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-22.04]
-        box: [1, 2, 3, 4, 5, 6]
-        parts: ['ab,start,rss']
-        include:
-          - {os: ubuntu-24.04, box: 21, parts: 'start,rss,modes'}
-          - {os: ubuntu-24.04, box: 22, parts: 'start,rss,modes'}
-          - {os: ubuntu-24.04, box: 23, parts: 'grow,limits,frag'}
-          - {os: ubuntu-24.04, box: 24, parts: 'grow,limits,frag'}
-          - {os: ubuntu-24.04, box: 25, parts: 'live'}
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        box: [41, 42, 43, 44]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {name: "vms-${{ startsWith(runner.arch, 'ARM') && 'aarch64' || 'x86_64' }}", path: ., run-id: '${{ env.BUILT_IN }}', github-token: '${{ github.token }}'}
+        with: {name: "vms-places-${{ startsWith(runner.arch, 'ARM') && 'ubuntu-arm64' || 'ubuntu-amd64' }}", path: .}
       - name: Measure
-        env: {SURVEY_SEED: "${{ matrix.box }}", HUGE_PARTS: "${{ matrix.parts }}"}
+        env: {SURVEY_SEED: "${{ matrix.box }}", HUGE_PARTS: places}
         run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3    # the packaged libgit2 wants it
+          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
           tar -xzf vms.tar.gz
           SURVEY_OUT="$PWD/out" SURVEY_VMS="$PWD/vms" python3 huge.py
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "huge-${{ matrix.os }}-${{ matrix.box }}", path: out}
-  tests:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04]
-        vm: [up, huge]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: "vms-${{ startsWith(runner.arch, 'ARM') && 'aarch64' || 'x86_64' }}", path: ., run-id: '${{ env.BUILT_IN }}', github-token: '${{ github.token }}'}
-      - name: The image's tests, as the project's Jenkinsfile runs them
-        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
-        run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3
-          tar -xzf vms.tar.gz; mkdir runTests; cd runTests
-          wget -q -O - https://get.pharo.org/64/140 | bash
-          cp -a ../vms/${{ matrix.vm }}/. .
-          curl -fsSL -o patch.st https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a/scripts/patchPharoPreTests.st
-          ./pharo --logLevel=4 Pharo.image st --save --quit patch.st
-          timeout 3600 ./pharo --logLevel=4 Pharo.image test --junit-xml-output --stage-name huge '.*' > ../tests.txt 2>&1 || echo "ended with $?"
-          tail -5 ../tests.txt
-          tar -czf ../tests.tar.gz *.xml ../tests.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: "tests-${{ matrix.os }}-${{ matrix.vm }}", path: tests.tar.gz}

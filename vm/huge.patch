@@ -1,5 +1,5 @@
 diff --git a/src/unix/memoryUnix.c b/src/unix/memoryUnix.c
-index 2451f3301..4913864cc 100644
+index 2451f3301..bf2423da4 100644
 --- a/src/unix/memoryUnix.c
 +++ b/src/unix/memoryUnix.c
 @@ -227,6 +227,17 @@ sqAllocateMemory(usqInt minHeapSize, usqInt desiredHeapSize, usqInt desiredBaseA
@@ -7,11 +7,11 @@ index 2451f3301..4913864cc 100644
  #endif
  
 +#if defined(MADV_HUGEPAGE)
-+	/* Linux usually gives huge pages only to the memory that asks for them
-+	 * ("madvise" in /sys/kernel/mm/transparent_hugepage/enabled). The garbage
-+	 * collector reads the heap in no particular order: with small pages, many
-+	 * of these reads miss the TLB. This is only advice: if the kernel does not
-+	 * follow it, the heap stays on small pages. */
++	/* Where /sys/kernel/mm/transparent_hugepage/enabled is "madvise" (Ubuntu,
++	 * Fedora), Linux gives huge pages only to the memory that asks for them.
++	 * The garbage collector reads the heap in no particular order: with small
++	 * pages, many of these reads miss the TLB. This is only advice: if the
++	 * kernel does not follow it, the heap stays on small pages. */
 +	if (heap) {
 +		madvise(heap, heapLimit, MADV_HUGEPAGE);
 +	}
