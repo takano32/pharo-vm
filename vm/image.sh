@@ -8,7 +8,7 @@ BASE=bba6d0ed7873651cb4e911626de82dc11e96e71a; WHAT=$1; mkdir -p "$2"; OUT=$(cd 
 if [ $WHAT = image ]; then
   git clone -q https://github.com/pharo-project/pharo-vm.git src; git -C src checkout -q $BASE
   [ -z "${3:-}" ] || git -C src apply --include="${4:-*}" "$PWD/$3"; git -C src diff --stat
-  cmake -S src -B b -DPHARO_DEPENDENCIES_PREFER_DOWNLOAD_BINARIES=TRUE -DICEBERG_DEFAULT_REMOTE=httpsUrl > "$OUT/vmmaker.log" 2>&1
+  cmake -S src -B b -DPHARO_DEPENDENCIES_PREFER_DOWNLOAD_BINARIES=TRUE -DICEBERG_DEFAULT_REMOTE=httpsUrl > "$OUT/vmmaker.log" 2>&1 || { tail -40 "$OUT/vmmaker.log"; exit 1; }
   cmake --build b --target vmmaker >> "$OUT/vmmaker.log" 2>&1 || { tail -40 "$OUT/vmmaker.log"; exit 1; }
   cp -r b/build/vmmaker/vm "$OUT/vm"; cp b/build/vmmaker/image/VMMaker.* b/build/vmmaker/image/*.sources "$OUT/"
   "$OUT/vm/pharo" --headless "$OUT/VMMaker.image" st --quit src/scripts/checkTonelOrder.st src/smalltalksrc 2>&1 | tail -3

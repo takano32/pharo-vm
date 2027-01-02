@@ -1,7 +1,7 @@
 name: Calls of primitives
 # The generated C of the VM as the project has it comes from the run UP_C of another branch of this repository.
-# Measurements only; nothing here is meant to be merged.
-on: [push]
+# Measurements only; nothing here is meant to be merged.  Started by the push of 67fdde3 (run 53258317519).
+on: [workflow_dispatch]
 permissions: {contents: read, actions: read}
 env:
   UP_C: '53253247856'
@@ -104,31 +104,3 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "tests-${{ matrix.os }}-${{ matrix.vm }}", path: tests.tar.gz}
-  vm-tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        what: [up, prim, tests-only]
-    steps:
-      - uses: actions/checkout@v4
-      - name: The VM's own tests
-        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
-        run: |
-          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
-          bash vm/image.sh libraries libs
-          case ${{ matrix.what }} in
-            up) bash vm/image.sh image vmmaker;;
-            prim) bash vm/image.sh image vmmaker vm/prim.patch;;
-            tests-only) bash vm/image.sh image vmmaker vm/prim.patch '*VMMakerTests*';;
-          esac
-          cp libs/*.so vmmaker/; mkdir results; cd vmmaker; export LD_LIBRARY_PATH=$PWD
-          timeout 1200 ./vm/pharo --headless VMMaker.image st --quit ../bench/classes.st VMJITPrimitiveCallingTest,VMCodeCompactionTest 2>&1 | tee ../results/classes.txt | head -60
-          if [ ${{ matrix.what }} != tests-only ]; then
-            for p in VMMakerTests Slang-Tests; do timeout 3600 ./vm/pharo --headless --logLevel=4 VMMaker.image test --junit-xml-output $p > ../results/$p.txt 2>&1 || echo "$p ended with $?"; tail -n 3 ../results/$p.txt | cut -c1-300; done
-            tar -czf ../results/xml.tar.gz *.xml
-          fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: "vm-tests-${{ matrix.what }}", path: results}
