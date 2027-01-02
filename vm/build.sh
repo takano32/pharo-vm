@@ -11,7 +11,10 @@ OPTS="-DFLAVOUR=CoInterpreter -DPHARO_DEPENDENCIES_PREFER_DOWNLOAD_BINARIES=TRUE
 JOBS=$(nproc)
 gcc --version | head -1; cmake --version | head -1
 git clone -q https://github.com/pharo-project/pharo-vm.git "$WORK/repo"
-source_of() { git -C "$WORK/repo" worktree add -q -f --detach "$WORK/src/$1" $BASE; shift; }
+source_of() {   # a clone of its own (the image's git is too old for a quiet worktree)
+  git clone -q "$WORK/repo" "$WORK/src/$1"; git -C "$WORK/src/$1" remote set-url origin https://github.com/pharo-project/pharo-vm.git
+  git -C "$WORK/src/$1" checkout -q $BASE
+}
 keep() { local z; z=$(ls "$WORK/b-$1"/build/packages/PharoVM-*-bin.zip | head -1); mkdir -p "$OUT/$1"; unzip -q -o "$z" -d "$OUT/$1"; ls -l "$OUT/$1" "$OUT/$1/lib" | head -40; }
 make_it() {   # <name> <more options>
   local v=$1; shift
