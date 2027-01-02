@@ -18,7 +18,7 @@ source_of() {   # a clone of its own (the image's git is too old for a quiet wor
 keep() { local z; z=$(ls "$WORK/b-$1"/build/packages/PharoVM-*-bin.zip | head -1); mkdir -p "$OUT/$1"; unzip -q -o "$z" -d "$OUT/$1"; ls -l "$OUT/$1" "$OUT/$1/lib" | head -40; }
 make_it() {   # <name> <more options>
   local v=$1; shift
-  { mkdir -p "$WORK/b-$v" && cd "$WORK/b-$v" && cmake $OPTS "$@" "$WORK/src/$v" && make -j"$JOBS" && make install package; } > "$OUT/build-$v.log" 2>&1 || { tail -n 80 "$OUT/build-$v.log"; exit 1; }
+  { mkdir -p "$WORK/b-$v" && cd "$WORK/b-$v" && cmake $OPTS "$@" "$WORK/src/$v" && make -j"$JOBS" && make install package; } > "$OUT/build-$v.log" 2>&1 || { grep -nE "rror|\*\*\*" "$OUT/build-$v.log" | head -20; tail -n 40 "$OUT/build-$v.log"; exit 1; }
   cd "$WORK"; keep "$v"
 }
 [ -z "$GIVEN" ] || { mkdir -p "$WORK/g"; tar -C "$WORK/g" -xzf "$GIVEN"; }
@@ -28,7 +28,8 @@ for v in ${VARIANTS:-up huge first inline inline-huge}; do
   for p in ${base//-/ }; do [ $p = up ] || git -C "$WORK/src/$v" apply "$HERE/$p.patch"; done
   if [ $v != $base ]; then      # <patch>-at<n>: the interpreter's code begins n bytes later
     mkdir -p "$WORK/g-$v"; cp -r "$WORK/g/generated" "$WORK/g-$v/"; given=(-DGENERATE_SOURCES=FALSE -DGENERATED_SOURCE_DIR="$WORK/g-$v")
-    sed -i "1i __asm__(\".text\\n\\t.skip ${v#*-at}\\n\");" "$WORK/g-$v/generated/64/vm/src/gcc3x-cointerp.c"
+    f=$WORK/g-$v/generated/64/vm/src/gcc3x-cointerp.c
+    { printf '%s\n' "__asm__(\".text\\n\\t.skip ${v#*-at}\\n\");"; cat "$WORK/g/generated/64/vm/src/gcc3x-cointerp.c"; } > "$f"; head -1 "$f"
   fi
   if [ -d "$WORK/g" ]; then make_it $v "${given[@]}"
   else
