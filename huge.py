@@ -59,9 +59,6 @@ def rss(prefix="", labels=("aa", "hh", "h0", "f1"), times=3, images=tuple(IMAGES
                         p = launch(l, image, f"eval '{e}'"); time.sleep(3)
                         f.write(f"{prefix}\t{image}\t{state}\t{l}\t{k}\t{holds(p.pid)}\n"); f.flush(); p.communicate(timeout=60)
     note(prefix, "rss")
-def image14():
-    """The image of Pharo 14 alone: it loads libgit2 when it starts, and the packaged libgit2 wants libpcre3."""
-    start(images=("14",)); rss(images=("14",), times=5)
 def modes():
     was = re.search(r"\[(\w+)\]", open(S.THP).read())[1]
     for mode in ("never", "always", "madvise"):
@@ -132,6 +129,7 @@ if __name__ == "__main__":
     sh(f"gcc -O2 -o /tmp/thp {W}/bench/thp.c")
     S.fetch()
     sh(f"mkdir -p image14 && cd image14 && [ -e Pharo.image ] || {{ curl -fsSL -o i.zip {IMAGE14} && unzip -q -o i.zip && mv *.image Pharo.image && mv *.changes Pharo.changes; }}; ls -l | head")
+    if not sh(command("hh", "15", "eval '6 * 7'")).strip().endswith("42"): sys.exit("the VM does not start: nothing to measure")
     sh(command("hh", "14", "eval \"SystemVersion current printString\"")); sh(command("hh", "15", "eval \"SystemVersion current printString\""))
     for part in PARTS:
         try: globals()[part]()

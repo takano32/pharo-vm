@@ -1,26 +1,33 @@
 name: Huge pages
-# The VMs that the run BUILT_IN of this workflow built (commit 713141e; that run also timed them): the image's tests,
-# and the start of a Pharo 14 image.  Measurements only; nothing here is meant to be merged.
+# The VMs that the run BUILT_IN of this workflow built (commit 713141e), on x86_64: that run has the numbers of aarch64,
+# but its x86_64 runners lacked libpcre3, so no image started there.  Measurements only; nothing here is meant to be merged.
 on: [push]
 permissions: {contents: read, actions: read}
 env: {BUILT_IN: '53253247856'}
 jobs:
-  image14:
+  measure:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-22.04, ubuntu-24.04-arm, ubuntu-22.04-arm]
-        box: [31, 32]
+        os: [ubuntu-24.04, ubuntu-22.04]
+        box: [1, 2, 3, 4, 5, 6]
+        parts: ['ab,start,rss']
+        include:
+          - {os: ubuntu-24.04, box: 21, parts: 'start,rss,modes'}
+          - {os: ubuntu-24.04, box: 22, parts: 'start,rss,modes'}
+          - {os: ubuntu-24.04, box: 23, parts: 'grow,limits,frag'}
+          - {os: ubuntu-24.04, box: 24, parts: 'grow,limits,frag'}
+          - {os: ubuntu-24.04, box: 25, parts: 'live'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {name: "vms-${{ startsWith(runner.arch, 'ARM') && 'aarch64' || 'x86_64' }}", path: ., run-id: '${{ env.BUILT_IN }}', github-token: '${{ github.token }}'}
       - name: Measure
-        env: {SURVEY_SEED: "${{ matrix.box }}", HUGE_PARTS: image14}
+        env: {SURVEY_SEED: "${{ matrix.box }}", HUGE_PARTS: "${{ matrix.parts }}"}
         run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3
+          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3    # the packaged libgit2 wants it
           tar -xzf vms.tar.gz
           SURVEY_OUT="$PWD/out" SURVEY_VMS="$PWD/vms" python3 huge.py
       - uses: actions/upload-artifact@v4
