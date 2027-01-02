@@ -1,14 +1,17 @@
-/* prices: what some things cost on this processor, in cycles.  No counter is needed: a cycle is taken to be the
-   time of one add in a chain of adds, and everything else is timed against that.
+/* prices: what some things cost on this processor, in cycles.  No counter is needed: a cycle is taken from a
+   chain of multiplications (three cycles each on x86-64) or of exclusive-ors (aarch64), and everything else is
+   timed against that.
 
      gcc -O2 -o prices prices.c && ./prices
 
    One line each: name, cycles, and what the number means.
-     cycle-ns            the length of a cycle
+     cycle-ns            the length of a cycle (not from a chain of "add 1": newer Intel cores run several of those a cycle)
      call-ret            a call and its return, matched
-     ret-miss            one return that the return-address stack did not expect (its address was pushed, the
-                         function was entered with a jump): the slope over call depth, because every return above
-                         the first one is then off by one as well
+     ret-miss-first      a function entered with a jump after its return address was pushed: its own return and
+                         its caller's, which the return-address stack did not expect
+     ret-miss            what every further level of callers adds (slope over call depth). Each function of the
+                         chain has one caller only, so a processor that also remembers where a return went last
+                         time guesses these right; in a program whose functions have several callers it cannot
      cond-miss           a conditional jump the predictor cannot know (random), against a predictable one
      indirect-miss       an indirect jump to one of two places at random, against always the same place
      div64, div32        a 64-bit signed and a 32-bit unsigned division of small numbers, one after the other
@@ -37,18 +40,23 @@ static inline uint64_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 7; seed ^
 /* the smallest of several timings of f(n), in ns per iteration */
 #define BEST(call, n) ({ double best = 1e30; for (int r = 0; r < 7; r++) { double t = now(); call; t = (now() - t) / (n); if (t < best) best = t; } best; })
 
+#define X86_LEVEL(kind, n, below) ".globl p_" #kind #n "\n p_" #kind #n ":\n call p_" #kind #below "\n ret\n"
+#define ARM_LEVEL(kind, n, below) ".globl p_" #kind #n "\n p_" #kind #n ":\n stp x29, x30, [sp, #-16]!\n bl p_" #kind #below "\n ldp x29, x30, [sp], #16\n ret\n"
+#define LEVELS(L) L(m,1,0) L(m,2,1) L(m,3,2) L(m,4,3) L(m,5,4) L(m,6,5) L(m,7,6) L(m,8,7) L(m,9,8) L(m,10,9) L(m,11,10) L(m,12,11) \
+                  L(s,1,0) L(s,2,1) L(s,3,2) L(s,4,3) L(s,5,4) L(s,6,5) L(s,7,6) L(s,8,7) L(s,9,8) L(s,10,9) L(s,11,10) L(s,12,11)
 #if defined(__x86_64__)
 __asm__(
 ".text\n"
-".globl p_adds\n p_adds:\n"                      /* rdi times 64 adds in a chain */
-"1: .rept 64\n add $1, %rax\n .endr\n dec %rdi\n jnz 1b\n ret\n"
+".globl p_adds\n p_adds:\n"                      /* rdi times 64 multiplications in a chain: 3 cycles each on every x86-64 core of the last fifteen years */
+" mov $1, %ecx\n1: .rept 64\n imul %rcx, %rax\n .endr\n dec %rdi\n jnz 1b\n ret\n"
 ".globl p_leaf\n p_leaf:\n ret\n"
-".p2align 6\n.globl p_matched\n p_matched:\n"     /* rdi: depth; the innermost calls p_leaf */
-" test %rdi, %rdi\n jz 2f\n dec %rdi\n call p_matched\n ret\n"
-"2: call p_leaf\n ret\n"
-".p2align 6\n.globl p_sideways\n p_sideways:\n"   /* the same, but the innermost pushes the return address and jumps */
-" test %rdi, %rdi\n jz 2f\n dec %rdi\n call p_sideways\n ret\n"
-"2: lea 3f(%rip), %rax\n push %rax\n jmp p_leaf\n3: ret\n"
+/* Two chains of twelve functions, each calling the one below it, so that every level returns to an address of
+   its own (with one recursive function all levels would return to the same place, and a return-address stack
+   that is off by one would still guess right). The innermost of one chain calls p_leaf; the innermost of the
+   other pushes the return address and jumps. */
+".globl p_m0\n p_m0:\n call p_leaf\n ret\n"
+".globl p_s0\n p_s0:\n lea 3f(%rip), %rax\n push %rax\n jmp p_leaf\n3: ret\n"
+LEVELS(X86_LEVEL)
 ".globl p_div64\n p_div64:\n"                    /* rdi times: rax = rax / rsi + rdx(constant), 64-bit signed */
 " mov %rdx, %rcx\n mov $1000000, %rax\n1: cqto\n idiv %rsi\n add %rcx, %rax\n dec %rdi\n jnz 1b\n ret\n"
 ".globl p_div32\n p_div32:\n"                    /* the same with a 32-bit unsigned divide */
@@ -68,15 +76,12 @@ __asm__(
 #elif defined(__aarch64__)
 __asm__(
 ".text\n"
-".globl p_adds\n p_adds:\n"
-"1: .rept 64\n add x1, x1, #1\n .endr\n subs x0, x0, #1\n b.ne 1b\n ret\n"
+".globl p_adds\n p_adds:\n"                      /* x0 times 64 exclusive-ors with a register in a chain: 1 cycle each */
+" mov x2, #5\n1: .rept 64\n eor x1, x1, x2\n .endr\n subs x0, x0, #1\n b.ne 1b\n ret\n"
 ".globl p_leaf\n p_leaf:\n ret\n"
-".p2align 6\n.globl p_matched\n p_matched:\n"
-" stp x29, x30, [sp, #-16]!\n cbz x0, 2f\n sub x0, x0, #1\n bl p_matched\n ldp x29, x30, [sp], #16\n ret\n"
-"2: bl p_leaf\n ldp x29, x30, [sp], #16\n ret\n"
-".p2align 6\n.globl p_sideways\n p_sideways:\n"
-" stp x29, x30, [sp, #-16]!\n cbz x0, 2f\n sub x0, x0, #1\n bl p_sideways\n ldp x29, x30, [sp], #16\n ret\n"
-"2: adr x30, 3f\n b p_leaf\n3: ldp x29, x30, [sp], #16\n ret\n"
+".globl p_m0\n p_m0:\n stp x29, x30, [sp, #-16]!\n bl p_leaf\n ldp x29, x30, [sp], #16\n ret\n"
+".globl p_s0\n p_s0:\n stp x29, x30, [sp, #-16]!\n adr x30, 3f\n b p_leaf\n3: ldp x29, x30, [sp], #16\n ret\n"
+LEVELS(ARM_LEVEL)
 ".globl p_div64\n p_div64:\n"
 " mov x3, #16960\n movk x3, #15, lsl #16\n1: sdiv x3, x3, x1\n add x3, x3, x2\n subs x0, x0, #1\n b.ne 1b\n ret\n"
 ".globl p_div32\n p_div32:\n"
@@ -96,7 +101,11 @@ __asm__(
 #else
 #error "x86-64 or aarch64"
 #endif
-void p_adds(long n); void p_matched(long depth); void p_sideways(long depth);
+void p_adds(long n);
+#define DECLARE(n) void p_m##n(void); void p_s##n(void);
+DECLARE(0) DECLARE(1) DECLARE(2) DECLARE(3) DECLARE(4) DECLARE(5) DECLARE(6) DECLARE(7) DECLARE(8) DECLARE(9) DECLARE(10) DECLARE(11) DECLARE(12)
+static void (*const p_matched[13])(void) = { p_m0, p_m1, p_m2, p_m3, p_m4, p_m5, p_m6, p_m7, p_m8, p_m9, p_m10, p_m11, p_m12 };
+static void (*const p_sideways[13])(void) = { p_s0, p_s1, p_s2, p_s3, p_s4, p_s5, p_s6, p_s7, p_s8, p_s9, p_s10, p_s11, p_s12 };
 long p_div64(long n, long divisor, long plus); long p_div32(long n, long divisor, long plus);
 void p_store_load(long n); void p_store_load_wide(long n); void p_alias(long n, void *store, void *load); void p_indirect(long n, const unsigned char *which);
 
@@ -139,12 +148,18 @@ static double walk(int huge, double *got_huge) {
 int main(void) {
 	long n = 20000000;
 	if (getenv("PRICES_MB")) megabytes = atol(getenv("PRICES_MB"));
+	/* A chain of "add 1" would not do: Golden Cove and later run several of those in one cycle. */
+#if defined(__x86_64__)
+	cycle_ns = BEST(p_adds(n / 64), n) / 3;
+#else
 	cycle_ns = BEST(p_adds(n / 64), n);
-	printf("cycle-ns\t%.4f\tone add in a chain of adds (%.2f GHz)\n", cycle_ns, 1 / cycle_ns);
+#endif
+	printf("cycle-ns\t%.4f\ta cycle, from a chain of multiplications (x86-64, 3 cycles each) or of exclusive-ors (aarch64) (%.2f GHz)\n", cycle_ns, 1 / cycle_ns);
 	double matched[5], sideways[5]; int depth[5] = { 0, 2, 4, 8, 12 }; long calls = 2000000;
 	for (int d = 0; d < 5; d++) {
-		matched[d] = BEST(({ for (long i = 0; i < calls; i++) p_matched(depth[d]); }), calls) / cycle_ns;
-		sideways[d] = BEST(({ for (long i = 0; i < calls; i++) p_sideways(depth[d]); }), calls) / cycle_ns;
+		void (*m)(void) = p_matched[depth[d]], (*s)(void) = p_sideways[depth[d]];
+		matched[d] = BEST(({ for (long i = 0; i < calls; i++) m(); }), calls) / cycle_ns;
+		sideways[d] = BEST(({ for (long i = 0; i < calls; i++) s(); }), calls) / cycle_ns;
 		printf("chain\t%d\t%.2f\t%.2f\tdepth, cycles matched, cycles with the innermost entered by a jump\n", depth[d], matched[d], sideways[d]);
 	}
 	line("call-ret", (matched[4] - matched[0]) / 12, "a call and its return, matched (slope over depth)");

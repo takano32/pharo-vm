@@ -16,6 +16,8 @@
                  12 bits only, accesses that cross a line or a page, a TLB of 64 + 1536 entries with 4 KB pages and
                  as if all data lay in 2 MB pages, three cache levels (32 KB, 1 MB, 32 MB)
      arithmetic  64-bit divisions whose operands would fit in 32 bits, 10-byte moves of a constant
+     fetching    where a 32-byte chunk is entered (each instruction of the report's "ran" lines ends with how often
+                 fetching started at it): the cache of decoded instructions holds few starts for one chunk
 
    The report has totals for the whole run and for each mapping of the process (the JIT's code zone is the
    anonymous rwx mapping), and for every kind of event the instructions it happened at most often.
@@ -38,12 +40,12 @@
 enum { K_OTHER, K_JCC, K_JMP, K_JMPI, K_CALL, K_CALLI, K_RET };
 enum { E_EXEC, E_RET16, E_RET32, E_RETINF, E_IND_LAST, E_IND_PATH, E_COND, E_JCC32, E_LINE64, E_SF_BLOCK, E_SF_NEAR, E_ALIAS4K,
        E_SPLIT_LINE, E_SPLIT_PAGE, E_DTLB4K, E_WALK4K, E_WALK2M, E_L1MISS, E_L2MISS, E_L3MISS, E_L2MISS_SEQ, E_DIV64, E_DIV64_NARROW, E_MOVABS,
-       E_TAKEN, E_LOAD, E_STORE, E_IWALK4K, E_IWALK2M, E_L1IMISS, E_CALLS, E_RETS, E_INDS, E_CONDS, E_SWITCH, NEV };
+       E_TAKEN, E_LOAD, E_STORE, E_IWALK4K, E_IWALK2M, E_L1IMISS, E_CALLS, E_RETS, E_INDS, E_CONDS, E_SWITCH, E_ENTRY, NEV };
 static const char *evname[NEV] = { "instructions", "ret-mismatch-16", "ret-mismatch-32", "ret-mismatch-unbounded", "indirect-miss-last-target",
 	"indirect-miss-path", "cond-miss-gshare", "jump-on-32-boundary", "run-crosses-64-line", "load-store-not-forwardable", "load-within-8-of-store",
 	"load-4k-alias", "access-crosses-line", "access-crosses-page", "dtlb-l1-miss-4k", "dtlb-walk-4k", "dtlb-walk-2m", "l1d-miss", "l2-miss", "l3-miss",
 	"l2-miss-sequential", "div64", "div64-fits-32", "mov-imm64", "taken-branches", "loads", "stores", "itlb-walk-4k", "itlb-walk-2m", "l1i-miss", "calls", "returns", "indirect-jumps-and-calls",
-	"conditional-jumps", "enters-another-mapping" };
+	"conditional-jumps", "enters-another-mapping", "enters-32-byte-chunk" };
 
 typedef struct {
 	uint64_t rip, target;
@@ -245,6 +247,9 @@ static void step(insn *d, const struct user_regs_struct *r) {
 	if (prev && !prev_taken ? end_line != fetched_line : end_line != (d->rip >> 6)) count(d, E_LINE64);
 	fetched_line = end_line;
 	if (prev && prev->region != d->region) count(d, E_SWITCH);
+	/* where fetching starts anew in a 32-byte chunk: after a taken jump, or running on from the chunk before.
+	   The cache of decoded instructions keeps few such starts for one chunk (three ways on Skylake). */
+	if (!prev || prev_taken || (d->rip >> 5) != (prev->rip >> 5)) count(d, E_ENTRY);
 	if (d->kind != K_OTHER) {
 		uint64_t first = d->rip, last = d->rip + d->len - 1;
 		if (d->kind == K_JCC && prev && prev->fusible && prev->rip + prev->len == d->rip) first = prev->rip;   /* a fused pair counts as one */
@@ -393,8 +398,8 @@ int main(int argc, char **argv) {
 	/* every instruction that ran, for reading the code in order and for adding up functions */
 	for (unsigned i = 0; i < n; i++) {
 		insn *d = all[i]; region *g = &regions[d->region];
-		fprintf(out, "ran\t%s+%llx\t%llx\t%u\t%u\t%u\t%u\t%s\n", g->name, (unsigned long long)(d->rip - g->base), (unsigned long long)d->rip, d->len,
-			d->n[E_EXEC], d->n[E_LOAD], d->n[E_STORE], d->text);
+		fprintf(out, "ran\t%s+%llx\t%llx\t%u\t%u\t%u\t%u\t%s\t%u\n", g->name, (unsigned long long)(d->rip - g->base), (unsigned long long)d->rip, d->len,
+			d->n[E_EXEC], d->n[E_LOAD], d->n[E_STORE], d->text, d->n[E_ENTRY]);
 	}
 	if (report) fclose(out);
 	return 0;

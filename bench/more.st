@@ -63,3 +63,18 @@ time value: 'copy' value: reps value: [ nil lpCopy: numbers times: (scaled value
 time value: 'divide' value: reps value: [ nil lpDivide: (scaled value: 300000) ].
 time value: 'print' value: reps value: [ nil lpPrint: (scaled value: 30000) ].
 time value: 'lookup' value: reps value: [ nil lpLookup: dictionary keys: keys times: (scaled value: 4000) ].
+"The image's SmallInteger>>printStringBase:nDigits: stores each digit with byteAt:put:, whose primitive wants an
+ integer and fails for a Character: once a digit the VM goes to C and comes back with nothing done. The same two
+ tasks once more with the digits stored by at:put:."
+time value: 'symbols2' value: reps value: [ 1 to: (scaled value: 20000) do: [ :i | (i \\ 1000) printString asSymbol ] ].
+SmallInteger compile: 'printStringBase: b nDigits: n
+	| integer next result |
+	result := String new: n.
+	integer := self.
+	n to: 1 by: -1 do: [:i |
+		next := integer // b.
+		result at: i put: (Character digitValue: (integer - (next * b))).
+		integer := next].
+	^result'.
+time value: 'printfixed' value: reps value: [ nil lpPrint: (scaled value: 30000) ].
+time value: 'symbolsfixed' value: reps value: [ 1 to: (scaled value: 20000) do: [ :i | (i \\ 1000) printString asSymbol ] ].
