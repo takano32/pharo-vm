@@ -327,12 +327,15 @@ def guest_build():
 def guest_command(task, seconds):
     d = f"{W}/lp"; w = f"{d}/work"
     code = sh(f"grep -o 'CODE_SIZE:-[0-9a-z]*' {d}/tools/boot/boot.sh | head -1 | cut -d- -f2", show=0).strip()
-    llvm = sh("ls /usr/lib/llvm-*/lib/libLLVM.so.*.* 2>/dev/null | sort -V | tail -1", show=0).strip()
+    # the library of the compiler that wrote the bitcode, looked for where the project's build.sh looks (an older one cannot read it)
+    llvm = sh(f". {d}/versions.lock; for l in /usr/lib/llvm-$CLANG_VERSION/lib/libLLVM.so.$CLANG_VERSION.1 /usr/lib/llvm-$CLANG_VERSION/lib/libLLVM.so"
+              " /usr/lib64/libLLVM.so.$CLANG_VERSION.1 /usr/lib/libLLVM.so.$CLANG_VERSION.1; do [ -e $l ] && echo $l && break; done", show=0).strip()
     env = (f"LLVM2PHARO_ROOT={w}/llvm2pharo LINUX_PHARO_SRC={d}/src LINUX_PHARO_BITCODE={w}/build/vmlinux.bc LINUX_PHARO_SECTIONS={w}/build/arch/pharo/kernel/vmlinux.sections"
            f" LINUX_PHARO_INITRD={w}/bench.cpio LLVM2PHARO_LIBLLVM={llvm} LP_TASK={task} LP_SECONDS={seconds}")
     return f"env {env} {w}/vm/pharo {'--codeSize=' + code if code else ''} --headless {W}/guest-run/Pharo.image --no-default-preferences st {w}/llvm2pharo/scripts/load.st {W}/bench/guest.st"
 def guest(perf):
     if not guest_build(): print("guest: not built", flush=True); return
+    print("guest command:", guest_command("loop", 4), flush=True)
     vendor = "arm" if ARCH == "aarch64" else "intel"
     events = [(n, u) for n, u in usable(perf, [e for e in (ARM if vendor == "arm" else INTEL) if e[0] in GUEST_EVENTS])]
     per = 6 if vendor == "intel" else 4; groups = [events[i:i + per] for i in range(0, len(events), per)]
