@@ -1,0 +1,32 @@
+name: JIT code outside the VM, launch after launch
+# One placement of the loop and of SmallInteger>>+ (0 and 24 by 64), run without the VM in a process of its own each
+# time, as the VM runs it: 20 times 2.5 million passes, not pinned, with a timer like the VM's heartbeat.
+# Question: does one launch in sixteen run the loop a cycle slower here too?
+on: [push]
+permissions: {contents: read}
+jobs:
+  launches:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+        box: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure
+        run: |
+          mkdir -p out; grep -m1 'model name' /proc/cpuinfo | tee out/cpu.txt
+          gcc -O2 -o jitplace jitplace.c
+          ./jitplace calib > out/calib.tsv
+          export JITPLACE_CPU=-1 JITPLACE_BEAT_US=2000
+          for i in $(seq 64); do
+            ./jitplace grid compiled 0 0 8 24 24 8 2500000 20 | sed "s/^/$i\t/" >> out/compiled.tsv
+            ./jitplace grid empty 0 0 8 24 24 8 3000000 20 | sed "s/^/$i\t/" >> out/empty.tsv
+          done
+          ./jitplace calib >> out/calib.tsv
+          cat out/compiled.tsv | head -3; wc -l out/*.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "outside-${{ matrix.os }}-${{ matrix.box }}", path: out}
