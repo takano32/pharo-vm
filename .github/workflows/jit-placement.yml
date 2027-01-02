@@ -1,0 +1,35 @@
+name: JIT code placement
+# The machine code the Pharo VM's JIT makes for two small loops, run at every placement without the VM,
+# on whatever processors the runners have.
+on: [push]
+permissions: {contents: read}
+jobs:
+  measure:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+        box: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure
+        run: |
+          mkdir -p out; sed -n '1,/^$/p' /proc/cpuinfo > out/cpu.txt; grep -m1 'model name' out/cpu.txt; uname -r
+          gcc -O2 -o jitplace jitplace.c
+          sudo sysctl -w kernel.perf_event_paranoid=-1 || true
+          sudo modprobe msr || true
+          ./jitplace probe | tee out/probe.txt
+          sudo ./jitplace probe > out/probe-root.txt || true
+          ls /sys/bus/event_source/devices > out/pmu-devices.txt || true
+          ./jitplace calib | tee out/calib.tsv
+          while read -r name args; do
+            case "$name" in ''|'#'*) continue;; esac
+            ./jitplace $args >> "out/$name.tsv" || true
+            ./jitplace calib >> out/calib.tsv
+          done < steps.txt
+          wc -l out/*.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "jit-placement-${{ matrix.os }}-${{ matrix.box }}", path: out}

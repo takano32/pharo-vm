@@ -1,0 +1,19 @@
+# name, then the arguments of jitplace; results are appended to out/<name>.tsv
+grid8 grid compiled 0 56 8 0 56 8 200000 11
+grid8 grid empty 0 56 8 0 56 8 200000 11
+grid1c grid compiled 0 63 1 0 63 1 100000 9
+grid1e grid empty 0 63 1 0 63 1 100000 9
+long grid compiled 0 56 8 0 56 8 2500000 7
+long grid empty 0 56 8 0 56 8 3000000 7
+grid8 grid compiled 0 56 8 0 56 8 200000 11
+grid8 grid empty 0 56 8 0 56 8 200000 11
+profile profile compiled 0 24 4
+profile profile compiled 48 8 4
+profile profile compiled 8 0 4
+profile profile compiled 16 24 4
+profile profile empty 32 56 4
+profile profile empty 24 0 4
+count-intel count compiled 0 24 1000000 cycles=3c,instructions=c0,taken=20c4,mispredicted=c5,dsb_uops=0879,mite_uops=0479,dsb2mite_cycles=02ab,baclears=01e6,not_delivered=019c,forward_blocked=0203,alias_4k=0107,clears=01c3
+count-intel count compiled 8 0 1000000 cycles=3c,instructions=c0,taken=20c4,mispredicted=c5,dsb_uops=0879,mite_uops=0479,dsb2mite_cycles=02ab,baclears=01e6,not_delivered=019c,forward_blocked=0203,alias_4k=0107,clears=01c3
+count-amd count compiled 0 24 1000000 cycles=76,instructions=c0,taken=c4,mispredicted=c3,l1_btb_correction=8a,l2_btb_correction=8b,decoder_override=91,ops_from_cache=2aa,ops_from_decoder=1aa
+count-amd count compiled 8 0 1000000 cycles=76,instructions=c0,taken=c4,mispredicted=c3,l1_btb_correction=8a,l2_btb_correction=8b,decoder_override=91,ops_from_cache=2aa,ops_from_decoder=1aa
