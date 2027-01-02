@@ -1,0 +1,310 @@
+diff --git a/include/pharovm/common/sq.h b/include/pharovm/common/sq.h
+index fc09e2c87..2291e9a09 100644
+--- a/include/pharovm/common/sq.h
++++ b/include/pharovm/common/sq.h
+@@ -25,6 +25,7 @@
+ 
+ #include "memoryAccess.h"
+ #include "virtualMachine.h"
++#include "pharovm/lpUnlink.h"
+ 
+ 
+ #define true	1
+diff --git a/include/pharovm/lpUnlink.h b/include/pharovm/lpUnlink.h
+new file mode 100644
+index 000000000..389f6eb46
+--- /dev/null
++++ b/include/pharovm/lpUnlink.h
+@@ -0,0 +1,44 @@
++/* Trial only: switch off the answer of the code zone (LP_UNLINK=walk), and count what
++   unlinkSendsOf:isMNUSelector: does (LP_UNLINK_COUNT=<file>, appended to at exit).
++   Outcomes: 0 the zone said no; 1 walked and found nothing; 2 walked and found; 3 doesNotUnderstand:.
++   With LP_UNLINK=walk an outcome 0 is also counted as the 1 (or 2, which would be an error) of its walk. */
++#pragma once
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static long lpUnlinkCounts[4], lpUnlinkWalked[4], lpUnlinkLast0;
++
++static void lpUnlinkPrint(void)
++{
++	FILE *f = fopen(getenv("LP_UNLINK_COUNT"), "a");
++	if (f == NULL) return;
++	fprintf(f, "UNLINK pid %d zone-said-no %ld %ld found-nothing %ld %ld found %ld %ld mnu %ld %ld wrong %ld\n", (int)getpid(),
++		lpUnlinkCounts[0], lpUnlinkWalked[0], lpUnlinkCounts[1], lpUnlinkWalked[1],
++		lpUnlinkCounts[2], lpUnlinkWalked[2], lpUnlinkCounts[3], lpUnlinkWalked[3], lpUnlinkLast0 >> 1);
++	fclose(f);
++}
++
++static inline long lpCountUnlink(long outcome, long methods)
++{
++	static int asked;
++	if (!asked) {
++		asked = getenv("LP_UNLINK_COUNT") != NULL ? 1 : -1;
++		if (asked > 0) atexit(lpUnlinkPrint);
++	}
++	if (asked < 0) return 0;
++	lpUnlinkCounts[outcome]++;
++	lpUnlinkWalked[outcome] += methods;
++	/* The zone said no and the walk found something: must never happen. */
++	if (outcome == 0) lpUnlinkLast0 |= 1;
++	else { if (outcome == 2 && (lpUnlinkLast0 & 1)) lpUnlinkLast0 += 2; lpUnlinkLast0 &= ~1L; }
++	return 0;
++}
++
++static inline long lpUnlinkWalks(void)
++{
++	static int walks;
++	if (!walks) { const char *setting = getenv("LP_UNLINK"); walks = setting != NULL && !strcmp(setting, "walk") ? 1 : -1; }
++	return walks > 0;
++}
+diff --git a/smalltalksrc/VMMaker/CogMethodZone.class.st b/smalltalksrc/VMMaker/CogMethodZone.class.st
+index 2fa95340e..38b9f0a23 100644
+--- a/smalltalksrc/VMMaker/CogMethodZone.class.st
++++ b/smalltalksrc/VMMaker/CogMethodZone.class.st
+@@ -45,6 +45,9 @@ objectRepresentation
+ megamorphicICList
+ 	- the head of the list of megamorphic ICs
+ 
++selectorsInZone
++	- a byte for every value of the low bits of an identity hash, not 0 when a method or PIC in the zone may have a selector with such a hash. A byte is set when a method or PIC gets its selector and cleared only when the zone is compacted or emptied, so 0 is certain and anything else is a hint
++
+ unpairedMethodList
+ 	- the head of the list of Cog methods with no associated CompiledMethod object (Newspeak only)
+ 
+@@ -69,7 +72,8 @@ Class {
+ 		'cogit',
+ 		'objectMemory',
+ 		'percentageToEnsureRelease',
+-		'megamorphicICList'
++		'megamorphicICList',
++		'selectorsInZone'
+ 	],
+ 	#pools : [
+ 		'CogMethodConstants',
+@@ -88,7 +92,10 @@ CogMethodZone class >> declareCVarsIn: aCCodeGenerator [
+ 	
+ 	self declareC: #(youngReferrers mzFreeStart baseAddress limitAddress unpairedMethodList)
+ 		as: #usqInt
+-		in: aCCodeGenerator
++		in: aCCodeGenerator.
++	aCCodeGenerator
++		var: #selectorsInZone
++		declareC: 'unsigned char selectorsInZone[', self basicNew selectorsInZoneSize printString, ']'
+ ]
+ 
+ { #category : 'translation' }
+@@ -240,6 +247,7 @@ CogMethodZone >> compactCompiledCode [
+ 	objectHeaderValue := objectMemory nullHeaderForMachineCodeMethod.
+ 	source := coInterpreter cCoerceSimple: baseAddress to: #'CogMethod *'.
+ 	self voidMegamorphicICList. "The list will be rebuilt with the current live set"
++	self forgetSelectors. "Likewise"
+ 	methodCount := 0.
+ 	[ source < self limitZony and: [ source cmType ~= CMFree ] ]
+ 		whileTrue: [
+@@ -250,6 +258,7 @@ CogMethodZone >> compactCompiledCode [
+ 			SistaVM ifTrue: [ self clearSavedPICUsageCount: source ].
+ 			source cmType = CMMegamorphicIC ifTrue: [
+ 				self addToMegamorphicICList: source ].
++			self noteSelector: source selector.
+ 			methodCount := methodCount + 1.
+ 			source := self methodAfter: source ].
+ 	source >= self limitZony ifTrue: [
+@@ -283,6 +292,7 @@ CogMethodZone >> compactCompiledCode [
+ 						self addToMegamorphicICList: dest ] ].
+ 			dest cmUsageCount > 0 ifTrue: [
+ 				dest cmUsageCount: dest cmUsageCount // 2 ].
++			self noteSelector: dest selector.
+ 			dest := self methodAfter: dest ].
+ 		"One would like to write `source := self methodAfter: source` here.
+ 		 That's not possible because we nuked it from existence. This here is
+@@ -327,6 +337,12 @@ CogMethodZone >> followForwardedLiteralsInMegamorphicICList [
+ 		 megamorphicIC := self cCoerceSimple: megamorphicIC nextMegamorphicIC to: #'CogMethod *'.]
+ ]
+ 
++{ #category : 'selectors' }
++CogMethodZone >> forgetSelectors [
++	0 to: self selectorsInZoneSize - 1 do:
++		[:i| selectorsInZone at: i put: 0]
++]
++
+ { #category : 'compaction' }
+ CogMethodZone >> freeMethod: cogMethod [
+ 
+@@ -393,7 +409,9 @@ CogMethodZone >> freeStart: zoneLimit [
+ CogMethodZone >> initialize [
+ 	"Make youngReferrers arithmetic for addressIsInCodeZone:"
+ 	youngReferrers := methodCount := methodBytesFreedSinceLastCompaction := 0.
+-	compactionInProgress := false
++	compactionInProgress := false.
++	self cCode: '' inSmalltalk:
++		[selectorsInZone := CArrayAccessor on: (ByteArray new: self selectorsInZoneSize)]
+ ]
+ 
+ { #category : 'young referers' }
+@@ -427,10 +445,18 @@ CogMethodZone >> manageFrom: theStartAddress to: theLimitAddress [
+ 	mzFreeStart := baseAddress := theStartAddress.
+ 	youngReferrers := limitAddress := theLimitAddress.
+ 	megamorphicICList := nil.
++	self forgetSelectors.
+ 	methodBytesFreedSinceLastCompaction := 0.
+ 	methodCount := 0
+ ]
+ 
++{ #category : 'selectors' }
++CogMethodZone >> mayHaveSelector: aSelector [
++	"Answer false only when no method and no PIC in the zone has the selector."
++	^(objectMemory isImmediate: aSelector)
++	  or: [(selectorsInZone at: (self selectorIndexOf: aSelector)) ~= 0]
++]
++
+ { #category : 'accessing' }
+ CogMethodZone >> megamorphicICWithSelector: aSelector [
+ 	| megamorphicIC |
+@@ -532,6 +558,14 @@ CogMethodZone >> methodsDo: aBlock [
+ 		 cogMethod := self methodAfter: cogMethod]"
+ ]
+ 
++{ #category : 'selectors' }
++CogMethodZone >> noteSelector: aSelector [
++	"A method or PIC in the zone has the selector. To be sent whenever one gets its selector,
++	 also when it gets another because its selector became another object."
++	(objectMemory isImmediate: aSelector) ifFalse:
++		[selectorsInZone at: (self selectorIndexOf: aSelector) put: 1]
++]
++
+ { #category : 'accessing' }
+ CogMethodZone >> numMethods [
+ 	<api>
+@@ -877,6 +911,20 @@ CogMethodZone >> savePICUsageCount: cogMethod [
+ 			cmUsageCount: 0]
+ ]
+ 
++{ #category : 'selectors' }
++CogMethodZone >> selectorIndexOf: aSelector [
++	<inline: true>
++	"The identity hash stays when the collector moves the selector. hashBitsOf: gives it one if it has none."
++	^(objectMemory hashBitsOf: aSelector) bitAnd: self selectorsInZoneSize - 1
++]
++
++{ #category : 'selectors' }
++CogMethodZone >> selectorsInZoneSize [
++	"A power of two. A zone of the default size holds a few thousand methods and PICs."
++	<cmacro: '() 65536'>
++	^65536
++]
++
+ { #category : 'initialization' }
+ CogMethodZone >> setInterpreter: aCoInterpreter objectRepresentation: anObjectRepresentation cogit: aCogit [
+ 	<doNotGenerate>
+diff --git a/smalltalksrc/VMMaker/Cogit.class.st b/smalltalksrc/VMMaker/Cogit.class.st
+index fca60e87b..9caa1c9f3 100644
+--- a/smalltalksrc/VMMaker/Cogit.class.st
++++ b/smalltalksrc/VMMaker/Cogit.class.st
+@@ -5973,6 +5973,7 @@ Cogit >> fillInMegamorphicICHeader: pic numArgs: numArgs selector: selector [
+ 	methodZone addToMegamorphicICList: pic.
+ 	pic methodHeader: 0.
+ 	pic selector: selector.
++	methodZone noteSelector: selector.
+ 	pic cmNumArgs: numArgs.
+ 	(pic cmRefersToYoung: (objectMemory isYoung: selector)) ifTrue:
+ 		[methodZone addToYoungReferrers: pic].
+@@ -6009,6 +6010,7 @@ Cogit >> fillInMethodHeader: method size: size selector: selector [
+ 		ifFalse: [ coInterpreter rawHeaderOf: methodObj put: method asInteger ].
+ 	method methodHeader: methodHeader.
+ 	method selector: selector.
++	methodZone noteSelector: selector.
+ 	method cmNumArgs: (coInterpreter argumentCountOfMethodHeader: methodHeader).
+ 	(method cmRefersToYoung: hasYoungReferent) ifTrue:
+ 		[methodZone addToYoungReferrers: method].
+@@ -6042,6 +6044,7 @@ Cogit >> fillInPICHeader: pic numArgs: numArgs numCases: numCases hasMNUCase: ha
+ 	pic methodObject: 0.
+ 	pic methodHeader: 0.
+ 	pic selector: selector.
++	methodZone noteSelector: selector.
+ 	pic cmNumArgs: numArgs.
+ 	pic cmRefersToYoung: false.
+ 	pic cmUsageCount: self initialPICUsageCount.
+@@ -6177,6 +6180,7 @@ Cogit >> followForwardedLiteralsIn: cogMethod [
+ 	self enableCodeZoneWriteDuring: [ 
+ 		(objectMemory shouldRemapOop: cogMethod selector) ifTrue: [ 
+ 			cogMethod selector: (objectMemory remapObj: cogMethod selector).
++			methodZone noteSelector: cogMethod selector.
+ 			(objectMemory isYoung: cogMethod selector) ifTrue: [ 
+ 				methodZone ensureInYoungReferrers: cogMethod ] ].
+ 		self
+@@ -6204,6 +6208,7 @@ Cogit >> followForwardedMethods [
+ 				 objectMemory isOopForwarded: cogMethod selector ]) ifTrue: [ | followed |
+ 				followed := objectMemory followForwarded: cogMethod selector.
+ 				cogMethod selector: followed.
++				methodZone noteSelector: followed.
+ 				(objectMemory isYoung: followed) ifTrue:
+ 					[methodZone ensureInYoungReferrers: cogMethod] ].
+ 			cogMethod cmType = CMMethod ifTrue: [ 
+@@ -8911,6 +8916,7 @@ Cogit >> mapObjectReferencesInMachineCodeForBecome [
+ 			 cogMethod cmType ~= CMFree ifTrue:
+ 				[self assert: (self cogMethodDoesntLookKosher: cogMethod) = 0.
+ 				 cogMethod selector: (objectRepresentation remapOop: cogMethod selector).
++				 methodZone noteSelector: cogMethod selector.
+ 				 cogMethod cmType = CMPolymorphicIC
+ 					ifTrue:
+ 						[((objectMemory isYoung: cogMethod selector)
+@@ -9140,6 +9146,7 @@ Cogit >> markAndTraceLiteralsIn: cogMethod [
+ 		markAndTraceLiteral: cogMethod selector
+ 		in: cogMethod
+ 		at: (self addressOf: cogMethod selector put: [:val| cogMethod selector: val]).
++	methodZone noteSelector: cogMethod selector. "It may have been followed."
+ 	self maybeMarkCountersIn: cogMethod.
+ 	self mapFor: cogMethod
+ 		 performUntil: #markLiterals:pc:method:
+@@ -9387,6 +9394,7 @@ Cogit >> markLiteralsAndUnlinkUnmarkedSendsIn: cogMethod [
+ 		markAndTraceLiteral: cogMethod selector
+ 		in: cogMethod
+ 		at: (self addressOf: cogMethod selector put: [:val| cogMethod selector: val]).
++	methodZone noteSelector: cogMethod selector. "It may have been followed."
+ 	self maybeMarkCountersIn: cogMethod.
+ 	self mapFor: cogMethod
+ 		 performUntil: #markLiteralsAndUnlinkIfUnmarkedSend:pc:method:
+@@ -11253,6 +11261,7 @@ Cogit >> setSelectorOf: cogMethod to: aSelectorOop [
+ 
+ 	self enableCodeZoneWriteDuring: [   
+ 		cogMethod selector: aSelectorOop.
++		methodZone noteSelector: aSelectorOop.
+ 		(objectMemory isYoung: aSelectorOop) ifTrue:
+ 			[methodZone ensureInYoungReferrers: cogMethod] ].
+ ]
+@@ -11845,6 +11854,12 @@ Cogit >> unlinkSendsOf: selector isMNUSelector: isMNUSelector [
+ 	<var: #cogMethod type: #'CogMethod *'>
+ 	methodZoneBase ifNil: [^self].
+ 
++	"Most selectors are not in the zone at all, for example those of new methods.
++	 For them the zone answers without a look at every method."
++	(isMNUSelector or: [methodZone mayHaveSelector: selector]) ifFalse:
++		[self cCode: [self lpCountUnlink: 0 _: methodZone numMethods] inSmalltalk: [].
++		 (self cCode: [self lpUnlinkWalks] inSmalltalk: [false]) ifFalse: [^self]].
++
+ 	self enableCodeZoneWriteDuring: [  
+ 		cogMethod := self cCoerceSimple: methodZoneBase to: #'CogMethod *'.
+ 		mustScanAndUnlink := false.
+@@ -11872,6 +11887,7 @@ Cogit >> unlinkSendsOf: selector isMNUSelector: isMNUSelector [
+ 							[methodZone freeMethod: cogMethod]].
+ 					 cogMethod := methodZone methodAfter: cogMethod]]].
+ 
++	self cCode: [self lpCountUnlink: (isMNUSelector ifTrue: [3] ifFalse: [mustScanAndUnlink ifTrue: [2] ifFalse: [1]]) _: methodZone numMethods] inSmalltalk: [].
+ 	mustScanAndUnlink ifFalse:
+ 		[^self].
+ 
+diff --git a/smalltalksrc/VMMaker/SpurMemoryManager.class.st b/smalltalksrc/VMMaker/SpurMemoryManager.class.st
+index 238531165..d46af1573 100644
+--- a/smalltalksrc/VMMaker/SpurMemoryManager.class.st
++++ b/smalltalksrc/VMMaker/SpurMemoryManager.class.st
+@@ -6486,6 +6486,7 @@ SpurMemoryManager >> hasYoungReferents: objOop [
+ 
+ { #category : 'header access' }
+ SpurMemoryManager >> hashBitsOf: objOop [
++	<api>
+ 	| hash |
+ 	hash := self rawHashBitsOf: objOop.
+ 	hash = 0 ifTrue:
