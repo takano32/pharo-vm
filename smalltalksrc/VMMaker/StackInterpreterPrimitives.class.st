@@ -1334,6 +1334,9 @@ StackInterpreterPrimitives >> primitiveFFIIntegerAtPut [
 		
 	addr := self maybeExternalAddressOf: rcvr startingAt: byteOffset size: byteSize.
 	addr = 0 ifTrue: [^self primitiveFailFor: PrimErrBadArgument].
+	((objectMemory fetchClassOf: rcvr) ~= objectMemory classExternalAddress
+		and: [ objectMemory isOopImmutable: rcvr ])
+		ifTrue: [ ^ self primitiveFailFor: PrimErrNoModification ].
 	
 	value := isSigned 
 		ifTrue:[objectMemory signed64BitValueOf: valueOop]

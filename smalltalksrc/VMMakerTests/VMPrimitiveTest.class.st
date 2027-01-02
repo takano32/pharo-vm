@@ -1728,6 +1728,26 @@ VMPrimitiveTest >> testPrimitiveEqualWithTypeErrorOnSecondOperand [
 	self assert: interpreter failed. 
 ]
 
+{ #category : 'tests - ffi' }
+VMPrimitiveTest >> testPrimitiveFFIIntegerAtPutFailsIfObjectIsImmutable [
+
+	| class array |
+	class := self newClassInOldSpaceWithSlots: 0 instSpec: memory firstByteFormat.
+	array := memory instantiateClass: class indexableSize: 8.
+	memory setIsImmutableOf: array to: true.
+
+	interpreter push: array.
+	interpreter push: (memory integerObjectOf: 1).
+	interpreter push: (memory integerObjectOf: 99).
+	interpreter push: (memory integerObjectOf: 1).
+	interpreter push: memory falseObject.
+	interpreter primitiveFFIIntegerAtPut.
+
+	self assert: interpreter failed.
+	self assert: interpreter primFailCode equals: PrimErrNoModification.
+	self assert: (memory fetchByte: 0 ofObject: array) equals: 0
+]
+
 { #category : 'tests - primitiveAdd - Float64Array' }
 VMPrimitiveTest >> testPrimitiveFloat64ArrayAdd [
 
