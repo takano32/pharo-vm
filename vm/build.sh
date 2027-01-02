@@ -1,11 +1,13 @@
 #!/bin/bash
 # Build the Pharo VM the way the project's Jenkinsfile does on Linux (its docker image, its CMake options, the
-# third-party libraries it downloads, `make install package`), from one commit: as it is ("up") and with
-# fix.patch ("fix", and "second": see second.py).
+# third-party libraries it downloads, `make install package`), from one commit: as it is ("up") and with a patch:
+#   fix   the JIT flushes only the code that it rewrote
+#   walk  installing a method asks a table whether the code zone has its selector, instead of walking the zone
+#   both  the two together
 # Runs inside the docker image.
-#   build.sh generate <work dir> <out dir>                     generate the C with fix.patch: <out dir>/generated-fix.tar.gz
-#   build.sh build <work dir> <out dir> <up's C> <fix's C> <second's cogitaarch64.c>     build all three
-# Only Cogit's C comes from fix's archive: the change touches nothing else, and the generator does not choose the
+#   build.sh generate <work dir> <out dir> <patch>      generate the C with a patch: <out dir>/generated-<patch>.tar.gz
+#   build.sh build <work dir> <out dir> <dir of the archives of generated C>
+# Only Cogit's C comes from a patched archive: the changes touch nothing else, and the generator does not choose the
 # same C types twice for the interpreter.  Every VM goes to <out dir>/<name>/: run <name>/pharo.
 set -eu
 BASE=bba6d0ed7873651cb4e911626de82dc11e96e71a
@@ -25,19 +27,16 @@ make_it() {   # <name> <more options>
   cd "$WORK"; mkdir -p "$OUT/$v"; unzip -q -o "$(ls "$WORK/b-$v"/build/packages/PharoVM-*-bin.zip | head -1)" -d "$OUT/$v"
 }
 if [ $WHAT = generate ]; then
-  source_of fix; make_it fix
-  f=$(find "$WORK/b-fix" -path '*generated/64/vm/src/cointerp.c' | head -1)
-  mkdir -p "$WORK/g" && cp -r "${f%/64/vm/src/*}" "$WORK/g/" && tar -C "$WORK/g" -czf "$OUT/generated-fix.tar.gz" generated
+  source_of "$4"; make_it "$4"
+  f=$(find "$WORK/b-$4" -path '*generated/64/vm/src/cointerp.c' | head -1)
+  mkdir -p "$WORK/g" && cp -r "${f%/64/vm/src/*}" "$WORK/g/" && tar -C "$WORK/g" -czf "$OUT/generated-$4.tar.gz" generated
   exit 0
 fi
-mkdir -p "$WORK/g-up" "$WORK/g-fix" "$WORK/p"; tar -C "$WORK/g-up" -xzf "$4"; tar -C "$WORK/g-fix" -xzf "$4"; tar -C "$WORK/p" -xzf "$5"
-cp "$WORK"/p/generated/64/vm/src/cogit*.c "$WORK/g-fix/generated/64/vm/src/"; cp "$WORK"/p/generated/64/vm/include/cogit.h "$WORK/g-fix/generated/64/vm/include/"
-diff -rq "$WORK/g-up" "$WORK/g-fix" || true
-# "second" is fix with a trial: a send is linked when it is executed for the second time, not the first (LP_LINK_FIRST=1
-# in the environment links at the first, as the other VMs do).
-cp -r "$WORK/g-fix" "$WORK/g-second"; cp "$6" "$WORK/g-second/generated/64/vm/src/cogitaarch64.c"
-for v in up fix second; do
-  source_of $v
-  make_it $v -DGENERATE_SOURCES=FALSE -DGENERATED_SOURCE_DIR="$WORK/g-$v"
-  nm "$OUT/$v/lib/libPharoVMCore.so" | grep -E 'sync_cache|flushModifiedCode|noteCodeModified'
+GIVEN=$4; mkdir -p "$WORK/g-up"; tar -C "$WORK/g-up" -xzf "$GIVEN/vms/generated.tar.gz"
+for v in up fix walk both; do
+  if [ $v != up ]; then
+    cp -r "$WORK/g-up" "$WORK/g-$v"; mkdir "$WORK/p-$v"; tar -C "$WORK/p-$v" -xzf "$GIVEN/generated-$v.tar.gz"
+    cp "$WORK/p-$v"/generated/64/vm/src/cogit*.c "$WORK/g-$v/generated/64/vm/src/"; cp "$WORK/p-$v"/generated/64/vm/include/cogit.h "$WORK/g-$v/generated/64/vm/include/"
+  fi
+  source_of $v; make_it $v -DGENERATE_SOURCES=FALSE -DGENERATED_SOURCE_DIR="$WORK/g-$v"
 done

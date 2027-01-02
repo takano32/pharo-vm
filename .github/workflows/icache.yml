@@ -1,8 +1,9 @@
 name: Flush only the code that was rewritten
-# The VM for aarch64 as the project has it and with vm/fix.patch: how much instruction cache each flushes, how long
+# The VM for aarch64 as the project has it and with the patches in vm/ (see vm/build.sh): how much instruction cache each flushes, how long
 # the same work takes, the VM's own tests and the image's tests.  Measurements only; nothing here is meant to be merged.
 # The generated C comes from earlier runs: of the VM as the project has it from UP_C (another branch of this
-# repository), with the change from FIX_C (vm/fix.patch has only got other tests since).
+# repository), with fix.patch from FIX_C (which has only got other tests since).  The run
+# 53263667220 has the VM's and the image's tests for up and fix.
 on: [push]
 permissions: {contents: read, actions: read}
 env:
@@ -10,7 +11,24 @@ env:
   FIX_C: '53261653662'
   RAW: https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a
 jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        patch: [walk, both]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the C with the change, in the project's docker image
+        run: |
+          curl -fsSL -o Dockerfile $RAW/docker/ubuntu-amd64/Dockerfile
+          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
+          mkdir -p work vms && chmod 777 work vms
+          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh generate /work /vms ${{ matrix.patch }}
+      - uses: actions/upload-artifact@v4
+        with: {name: "generated-${{ matrix.patch }}", path: "vms/generated-${{ matrix.patch }}.tar.gz"}
   build:
+    needs: generate
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -19,15 +37,16 @@ jobs:
         with: {name: vms-x86_64, path: given, run-id: '${{ env.UP_C }}', github-token: '${{ github.token }}'}
       - uses: actions/download-artifact@v4
         with: {name: generated-fix, path: given, run-id: '${{ env.FIX_C }}', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'generated-*', path: given, merge-multiple: true}
       - name: Build the VMs in the project's docker image
         run: |
           curl -fsSL -o Dockerfile $RAW/docker/ubuntu-arm64/Dockerfile
           sed -i 's|^FROM arm64v8/ubuntu as|FROM arm64v8/ubuntu:22.04 as|' Dockerfile
           mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
           tar -C given -xzf given/vms.tar.gz vms/generated.tar.gz
-          mkdir c && tar -C c -xzf given/generated-fix.tar.gz && cp c/generated/64/vm/src/cogitaarch64.c given/second.c && python3 vm/second.py given/second.c
           mkdir -p work vms && chmod 777 work vms
-          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh build /work /vms /here/given/vms/generated.tar.gz /here/given/generated-fix.tar.gz /here/given/second.c
+          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh build /work /vms /here/given
           tar -czf vms.tar.gz vms
       - uses: actions/upload-artifact@v4
         with: {name: vms-aarch64, path: vms.tar.gz}
@@ -38,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm, ubuntu-22.04-arm]
+        os: [ubuntu-24.04-arm]   # the libraries in the package want a newer C library than 22.04 has
         box: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
@@ -55,8 +74,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        vm: [up, fix, second]
-        round: [1, 2]
+        vm: [both]
+        round: [1]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -81,7 +100,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [up, fix, tests-only]
+        what: [both]
     steps:
       - uses: actions/checkout@v4
       - name: The VM's own tests, on x86_64 (they simulate every processor)
@@ -90,9 +109,7 @@ jobs:
           sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3 uuid-dev libssl-dev libtool automake
           bash vm/image.sh libraries libs
           case ${{ matrix.what }} in
-            up) bash vm/image.sh image vmmaker;;
-            fix) bash vm/image.sh image vmmaker vm/fix.patch;;
-            tests-only) bash vm/image.sh image vmmaker vm/fix.patch '*VMMakerTests*';;
+            both) bash vm/image.sh image vmmaker vm/both.patch;;
           esac
           tar -C vmmaker -czf image.tar.gz $(cd vmmaker && ls *.image *.changes *.sources)
           cp libs/*.so vmmaker/; mkdir results; cd vmmaker; export LD_LIBRARY_PATH=$PWD
@@ -114,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [up, fix]
+        what: [both]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

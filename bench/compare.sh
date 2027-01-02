@@ -1,6 +1,6 @@
 #!/bin/bash
 # One arm64 runner: the VM as the project has it (up) against the VM that flushes only rewritten code (fix),
-# and that one with sends linked at their second execution (second, a trial).
+# the one that looks a selector up in a table instead of walking the code zone (walk), and the one that does both.
 #   compare.sh <dir with up/ and fix/> <out dir>
 # What a flush costs on this processor (icache-price.c); how many flushes and lines every job asks for (icache-hook.c, which
 # replaces the VM's flush without rebuilding it); then the jobs of jobs-pharo.st in turns, ROUNDS times, without the
@@ -17,7 +17,7 @@ run() {   # <vm> <preload> <log> <arguments>
   rm -rf "$r"; mkdir -p "$r" "$OUT/maps"; cp "$W/image/Pharo.image" "$W/image/Pharo.changes" "$r/"; ln -s "$W"/image/*.sources "$r/"
   ( cd "$r"; env LD_LIBRARY_PATH="$d" SQUEAK_PLUGINS="$d" LD_PRELOAD="$preload" timeout 900 "$d/pharo" --headless ${ZONE:+--codeSize=$ZONE} Pharo.image --no-default-preferences "$@" ) > "$log" 2>&1 || echo "ended with $?" | tee -a "$log"
 }
-for v in up fix second; do
+for v in up fix walk both; do
   ICACHE_AT=$(nm "$VMS/$v/lib/libPharoVMCore.so" | awk '$3 == "__aarch64_sync_cache_range" {print $1}'); export ICACHE_AT
   for mode in all audit; do
     export ICACHE_MODE=$mode
@@ -30,7 +30,7 @@ done
 unset ICACHE_MODE ICACHE_AT
 grep -H icache-hook "$OUT"/*.log | cut -c1-200
 for r in $(seq "${ROUNDS:-10}"); do
-  for v in $([ $((r % 2)) = 0 ] && echo up fix second || echo second fix up); do
+  for v in $([ $((r % 2)) = 0 ] && echo up fix walk both || echo both walk fix up); do
     for zone in default 8m; do   # the size of the JIT's code zone
       [ $zone = default ] && ZONE= || ZONE=$zone
       for job in start1 start2 start3 browser save compiler; do
