@@ -1,28 +1,16 @@
 name: Flush only the code that was rewritten
 # The VM for aarch64 as the project has it and with vm/fix.patch: how much instruction cache each flushes, how long
 # the same work takes, the VM's own tests and the image's tests.  Measurements only; nothing here is meant to be merged.
-# The generated C of the VM as the project has it comes from the run UP_C of another branch of this repository.
+# The generated C comes from earlier runs: of the VM as the project has it from UP_C (another branch of this
+# repository), with the change from FIX_C (vm/fix.patch has only got other tests since).
 on: [push]
 permissions: {contents: read, actions: read}
 env:
   UP_C: '53253247856'
+  FIX_C: '53261653662'
   RAW: https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a
 jobs:
-  generate:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - name: Generate the C with the change, in the project's docker image
-        run: |
-          curl -fsSL -o Dockerfile $RAW/docker/ubuntu-amd64/Dockerfile
-          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
-          mkdir -p work vms && chmod 777 work vms
-          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh generate /work /vms
-      - uses: actions/upload-artifact@v4
-        with: {name: generated-fix, path: vms/generated-fix.tar.gz}
   build:
-    needs: generate
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -30,15 +18,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with: {name: vms-x86_64, path: given, run-id: '${{ env.UP_C }}', github-token: '${{ github.token }}'}
       - uses: actions/download-artifact@v4
-        with: {name: generated-fix, path: given}
+        with: {name: generated-fix, path: given, run-id: '${{ env.FIX_C }}', github-token: '${{ github.token }}'}
       - name: Build the VMs in the project's docker image
         run: |
           curl -fsSL -o Dockerfile $RAW/docker/ubuntu-arm64/Dockerfile
           sed -i 's|^FROM arm64v8/ubuntu as|FROM arm64v8/ubuntu:22.04 as|' Dockerfile
           mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
           tar -C given -xzf given/vms.tar.gz vms/generated.tar.gz
+          mkdir c && tar -C c -xzf given/generated-fix.tar.gz && cp c/generated/64/vm/src/cogitaarch64.c given/second.c && python3 vm/second.py given/second.c
           mkdir -p work vms && chmod 777 work vms
-          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh build /work /vms /here/given/vms/generated.tar.gz /here/given/generated-fix.tar.gz
+          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh build /work /vms /here/given/vms/generated.tar.gz /here/given/generated-fix.tar.gz /here/given/second.c
           tar -czf vms.tar.gz vms
       - uses: actions/upload-artifact@v4
         with: {name: vms-aarch64, path: vms.tar.gz}
@@ -107,7 +96,7 @@ jobs:
           esac
           tar -C vmmaker -czf image.tar.gz $(cd vmmaker && ls *.image *.changes *.sources)
           cp libs/*.so vmmaker/; mkdir results; cd vmmaker; export LD_LIBRARY_PATH=$PWD
-          timeout 1200 ./vm/pharo --headless VMMaker.image st --quit ../bench/classes.st VMCodeCompactionTest 2>&1 | tee ../results/classes.txt | head -60
+          timeout 1200 ./vm/pharo --headless VMMaker.image st --quit ../bench/classes.st VMModifiedCodeFlushTest 2>&1 | tee ../results/classes.txt | head -60
           if [ ${{ matrix.what }} != tests-only ]; then
             for p in VMMakerTests Slang-Tests; do timeout 3600 ./vm/pharo --headless --logLevel=4 VMMaker.image test --junit-xml-output $p > ../results/$p.txt 2>&1 || echo "$p ended with $?"; tail -n 3 ../results/$p.txt | cut -c1-300; done
             tar -czf ../results/xml.tar.gz *.xml

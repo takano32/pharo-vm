@@ -15,7 +15,7 @@ unzip -q "$W/i.zip" -d "$W/image"; mv "$W"/image/*.image "$W/image/Pharo.image";
 run() {   # <vm> <preload> <log> <arguments>
   local d=$VMS/$1/lib preload=$2 log=$3 r=$W/run; shift 3
   rm -rf "$r"; mkdir -p "$r" "$OUT/maps"; cp "$W/image/Pharo.image" "$W/image/Pharo.changes" "$r/"; ln -s "$W"/image/*.sources "$r/"
-  ( cd "$r"; env LD_LIBRARY_PATH="$d" SQUEAK_PLUGINS="$d" LD_PRELOAD="$preload" timeout 900 "$d/pharo" --headless Pharo.image --no-default-preferences "$@" ) > "$log" 2>&1 || echo "ended with $?" | tee -a "$log"
+  ( cd "$r"; env LD_LIBRARY_PATH="$d" SQUEAK_PLUGINS="$d" LD_PRELOAD="$preload" timeout 900 "$d/pharo" --headless ${ZONE:+--codeSize=$ZONE} Pharo.image --no-default-preferences "$@" ) > "$log" 2>&1 || echo "ended with $?" | tee -a "$log"
 }
 for v in up fix second; do
   ICACHE_AT=$(nm "$VMS/$v/lib/libPharoVMCore.so" | awk '$3 == "__aarch64_sync_cache_range" {print $1}'); export ICACHE_AT
@@ -31,9 +31,13 @@ unset ICACHE_MODE ICACHE_AT
 grep -H icache-hook "$OUT"/*.log | cut -c1-200
 for r in $(seq "${ROUNDS:-10}"); do
   for v in $([ $((r % 2)) = 0 ] && echo up fix second || echo second fix up); do
-    for i in 1 2 3; do PCTIME_OUT=$OUT/time-$v-start$i-$r.samples run $v "$W/pctime.so" "$OUT/time-$v-start$i-$r.log" eval 1; done
-    for job in browser save compiler; do
-      PCTIME_OUT=$OUT/time-$v-$job-$r.samples run $v "$W/pctime.so" "$OUT/time-$v-$job-$r.log" st --quit "$B/jobs-pharo.st" "$OUT/maps" $job
+    for zone in default 8m; do   # the size of the JIT's code zone
+      [ $zone = default ] && ZONE= || ZONE=$zone
+      for job in start1 start2 start3 browser save compiler; do
+        n=$OUT/time-$v-$zone-$job-$r
+        case $job in start*) set -- eval 1;; *) set -- st --quit "$B/jobs-pharo.st" "$OUT/maps" $job;; esac
+        PCTIME_OUT=$n.samples run $v "$W/pctime.so" "$n.log" "$@"
+      done
     done
   done
 done

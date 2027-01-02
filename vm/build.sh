@@ -1,9 +1,10 @@
 #!/bin/bash
 # Build the Pharo VM the way the project's Jenkinsfile does on Linux (its docker image, its CMake options, the
-# third-party libraries it downloads, `make install package`), from one commit: as it is ("up") and with fix.patch.
+# third-party libraries it downloads, `make install package`), from one commit: as it is ("up") and with
+# fix.patch ("fix", and "second": see second.py).
 # Runs inside the docker image.
 #   build.sh generate <work dir> <out dir>                     generate the C with fix.patch: <out dir>/generated-fix.tar.gz
-#   build.sh build <work dir> <out dir> <up's C> <fix's C>     build both from the archives of generated C
+#   build.sh build <work dir> <out dir> <up's C> <fix's C> <second's cogitaarch64.c>     build all three
 # Only Cogit's C comes from fix's archive: the change touches nothing else, and the generator does not choose the
 # same C types twice for the interpreter.  Every VM goes to <out dir>/<name>/: run <name>/pharo.
 set -eu
@@ -34,7 +35,7 @@ cp "$WORK"/p/generated/64/vm/src/cogit*.c "$WORK/g-fix/generated/64/vm/src/"; cp
 diff -rq "$WORK/g-up" "$WORK/g-fix" || true
 # "second" is fix with a trial: a send is linked when it is executed for the second time, not the first (LP_LINK_FIRST=1
 # in the environment links at the first, as the other VMs do).
-cp -r "$WORK/g-fix" "$WORK/g-second"; python3 "$HERE/second.py" "$WORK/g-second/generated/64/vm/src/cogitaarch64.c"
+cp -r "$WORK/g-fix" "$WORK/g-second"; cp "$6" "$WORK/g-second/generated/64/vm/src/cogitaarch64.c"
 for v in up fix second; do
   source_of $v
   make_it $v -DGENERATE_SOURCES=FALSE -DGENERATED_SOURCE_DIR="$WORK/g-$v"
