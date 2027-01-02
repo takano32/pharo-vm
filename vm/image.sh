@@ -1,6 +1,6 @@
 #!/bin/bash
 # The image that generates the VM's C, with the VM's own tests in it, and the libraries those tests simulate
-# processors with (the project's own unicorn, and the LLVM it distributes).
+# processors with (the project's own unicorn, and LLVM).
 #   image.sh image <out dir> [<patch> [<path to include>]]     VMMaker.image from pharo-vm, as it is or with the patch
 #   image.sh libraries <out dir>
 set -eu
@@ -17,8 +17,8 @@ else
   cmake -S unicorn -B u -DCMAKE_BUILD_TYPE=Release -DUNICORN_ARCH="x86;arm;aarch64;riscv" -DUNICORN_BUILD_TESTS=OFF > /dev/null
   cmake --build u -j "$(nproc)" --target unicorn > "$OUT/unicorn.log" 2>&1 || { tail -30 "$OUT/unicorn.log"; exit 1; }
   cp -L "$(ls u/libunicorn.so* | head -1)" "$OUT/libunicorn.so"
-  if curl -fsSL -o llvm.zip "https://files.pharo.org/vm/pharo-spur64/Linux-$(uname -m)/third-party/libllvm-full.zip"; then
-    unzip -q -o llvm.zip -d l; cp -L "$(find l -name 'libLLVM*.so*' | head -1)" "$OUT/libLLVM.so"
-  else sudo apt-get install -y -qq llvm-18 > /dev/null; cp -L /usr/lib/llvm-18/lib/libLLVM.so "$OUT/libLLVM.so" 2>/dev/null || cp -L "$(find /usr/lib -name 'libLLVM*.so*' | head -1)" "$OUT/libLLVM.so"; fi
+  sudo apt-get install -y -qq --no-install-recommends llvm-18 libllvm18 > /dev/null   # the LLVM that the project distributes wants libffi.so.7
+  cp -L "$(find /usr/lib -name "libLLVM*18*" -size +1M | head -1)" "$OUT/libLLVM.so"
+  ldd "$OUT/libLLVM.so" "$OUT/libunicorn.so" | grep -i "not found" || true
 fi
 ls -l "$OUT"

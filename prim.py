@@ -16,7 +16,8 @@ IMAGES = {"15": "image", "small": "small"}
 def command(label, image, args):
     d = f"{VMS}/{LABELS[label]}/lib"
     return f"env HOME={os.environ['HOME']} LD_LIBRARY_PATH={d} SQUEAK_PLUGINS={d} {d}/pharo --headless {W}/{IMAGES[image]}/Pharo.image {'' if image == 'small' else '--no-default-preferences'} {args}"
-S.vm = lambda name, args, opts="", env="": command(next(l for l in LABELS if LABELS[l] == name), "15", args)
+# the VMs of the other set are there too: survey.py only looks at ours
+S.vm = lambda name, args, opts="", env="": next((command(l, "15", args) for l in LABELS if LABELS[l] == name), "true")
 def note(*a): print(*a, f"{time.time()-S.T:.0f}s", flush=True)
 def shuffled(): return random.sample(list(LABELS), len(LABELS))
 def profile():

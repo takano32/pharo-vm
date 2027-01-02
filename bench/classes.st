@@ -6,4 +6,6 @@ out := Stdio stdout.
 	out nextPutAll: name; nextPutAll: ': '; nextPutAll: result printString; lf.
 	result failures do: [ :each | out nextPutAll: 'fail '; nextPutAll: each printString; lf ].
 	result errors do: [ :each | out nextPutAll: 'error '; nextPutAll: each printString; lf ].
+	(result errors asArray first: (result errors size min: 2)) do: [ :each |
+		[ each runCase ] on: Error do: [ :e | out nextPutAll: 'why '; nextPutAll: e class name; nextPutAll: ' '; nextPutAll: e messageText asString; lf ] ].
 	out flush ].

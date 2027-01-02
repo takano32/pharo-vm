@@ -1,4 +1,4 @@
-name: Calls of primitives
+name: Build the VMs that call primitives
 # The generated C of the VM as the project has it comes from the run UP_C of another branch of this repository.
 # Measurements only; nothing here is meant to be merged.  Started by the push of 67fdde3 (run 53258317519).
 on: [workflow_dispatch]
@@ -47,35 +47,6 @@ jobs:
           tar -czf vms-$b.tar.gz vms
       - uses: actions/upload-artifact@v4
         with: {name: "vms-${{ matrix.os }}-${{ matrix.base }}", path: "vms-${{ matrix.base }}.tar.gz"}
-  measure:
-    needs: build
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        set: [plain, inline]
-        box: [1, 2, 3, 4, 5, 6]
-        exclude:
-          - {set: inline, box: 4}
-          - {set: inline, box: 5}
-          - {set: inline, box: 6}
-          - {os: ubuntu-24.04-arm, box: 5}
-          - {os: ubuntu-24.04-arm, box: 6}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {pattern: "vms-${{ matrix.os }}-*", path: ., merge-multiple: true}
-      - name: Measure
-        env: {SURVEY_SEED: "${{ matrix.box }}", PRIM_SET: "${{ matrix.set }}"}
-        run: |
-          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
-          for z in vms-*.tar.gz; do tar -xzf $z; done
-          SURVEY_OUT="$PWD/out" SURVEY_VMS="$PWD/vms" python3 prim.py
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: "prim-${{ matrix.set }}-${{ matrix.os }}-${{ matrix.box }}", path: out}
   image-tests:
     needs: build
     runs-on: ${{ matrix.os }}
