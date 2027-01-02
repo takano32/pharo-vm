@@ -18,7 +18,7 @@ else
   cmake --build u -j "$(nproc)" --target unicorn > "$OUT/unicorn.log" 2>&1 || { tail -30 "$OUT/unicorn.log"; exit 1; }
   cp -L "$(ls u/libunicorn.so* | head -1)" "$OUT/libunicorn.so"
   sudo apt-get install -y -qq --no-install-recommends llvm-18 libllvm18 > /dev/null   # the LLVM that the project distributes wants libffi.so.7
-  cp -L "$(find /usr/lib -name "libLLVM*18*" -size +1M | head -1)" "$OUT/libLLVM.so"
+  cp -L "$(find -L /usr/lib/llvm-18/lib -name "libLLVM*.so*" -size +1M | head -1)" "$OUT/libLLVM.so"
   ldd "$OUT/libLLVM.so" "$OUT/libunicorn.so" | grep -i "not found" || true
 fi
 ls -l "$OUT"

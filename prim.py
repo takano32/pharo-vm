@@ -3,6 +3,7 @@ each built with its machine code at four places (vm/build.sh), with the helpers 
 
   ab      nine.st, more.st and bundle.st, every VM once a round, in random order
   start   how long `eval 1` takes, launch to exit
+  calls   calls.st, every VM twelve times, in random order
   profile profile.st once with every VM: which primitive the VM's own profiler names
 PRIM_SET picks the VMs: plain (up, prim), or inline (the same two with pharo-vm's pull request 1291)."""
 import os, random, subprocess, sys, time
@@ -31,6 +32,10 @@ def start(rounds=30):
                     o = subprocess.run(["bash", "-c", "exec " + command(l, image, "eval 1")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=120).stdout
                     f.write(f"{image}\t{l}\t{r}\t{time.perf_counter()-t0:.4f}\t{o.strip()[:20]}\n")
     note("start")
+def calls():
+    for r in range(12):
+        for l in shuffled(): open(f"{OUT}/t/calls-{l}-{r}.txt", "w").write(sh(command(l, "15", f"st --quit {W}/bench/calls.st"), 300, 0))
+    note("calls")
 def ab():
     began = time.time()
     for r in range(ROUNDS):
@@ -43,7 +48,7 @@ if __name__ == "__main__":
     random.seed(SEED); S.probe(); S.fetch()
     for l in LABELS:
         if not sh(command(l, "15", "eval '6 * 7'"), show=200).strip().endswith("42"): sys.exit(f"{l} does not start: nothing to measure")
-    for part in os.environ.get("PRIM_PARTS", "profile,start,ab").split(","):
-        try: {"profile": profile, "start": start, "ab": ab, "none": lambda: None}[part]()
+    for part in os.environ.get("PRIM_PARTS", "profile,start,calls,ab").split(","):
+        try: {"profile": profile, "start": start, "calls": calls, "ab": ab, "none": lambda: None}[part]()
         except Exception as e: note(part, "failed:", repr(e))
     note("done")

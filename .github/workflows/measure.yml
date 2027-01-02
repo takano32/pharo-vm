@@ -1,4 +1,5 @@
 name: Time the calls of primitives
+# On aarch64 the run 53260122802 has nine.st, more.st and bundle.st, so here only calls.st runs there.
 # The VMs come from the run BUILT_IN (commit 67fdde3).  Measurements only; nothing here is meant to be merged.
 on: [push]
 permissions: {contents: read, actions: read}
@@ -22,9 +23,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {pattern: "vms-${{ matrix.os }}-*", path: ., merge-multiple: true, run-id: '${{ env.BUILT_IN }}', github-token: '${{ github.token }}'}
+        with: {pattern: "vms-${{ matrix.os }}-[!a]*", path: ., merge-multiple: true, run-id: '${{ env.BUILT_IN }}', github-token: '${{ github.token }}'}
       - name: Measure
-        env: {SURVEY_SEED: "${{ matrix.box }}", PRIM_SET: "${{ matrix.set }}"}
+        env: {SURVEY_SEED: "${{ matrix.box }}", PRIM_SET: "${{ matrix.set }}", PRIM_PARTS: "${{ startsWith(runner.arch, 'ARM') && 'calls' || 'profile,start,calls,ab' }}"}
         run: |
           [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
           for z in vms-*.tar.gz; do tar -xzf $z; done
