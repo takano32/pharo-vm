@@ -1,0 +1,246 @@
+diff --git a/smalltalksrc/VMMaker/CoInterpreter.class.st b/smalltalksrc/VMMaker/CoInterpreter.class.st
+index b8b62297c..587f1e78f 100644
+--- a/smalltalksrc/VMMaker/CoInterpreter.class.st
++++ b/smalltalksrc/VMMaker/CoInterpreter.class.st
+@@ -273,7 +273,7 @@ CoInterpreter class >> initializeMiscConstants [
+ 
+ 	MinBackwardJumpCountForCompile := 40.
+ 
+-	MaxNumArgs := 15.
++	MaxNumArgs := 31.
+ 	PrimCallNeedsNewMethod := 1.
+ 	PrimCallNeedsPrimitiveFunction := 2.
+ 	PrimCallMayCallBack := 4.
+@@ -3579,7 +3579,7 @@ CoInterpreter >> maybeFlagMethodAsInterpreted: aMethod [
+ 		 realHeader := (self isCogMethodReference: rawHeader)
+ 						ifTrue: [(self cCoerceSimple: rawHeader to: #'CogMethod *') methodHeader]
+ 						ifFalse: [rawHeader].
+-		 realHeader := realHeader bitOr: (objectMemory integerObjectOf: 1 << MethodHeaderFlagBitPosition).
++		 realHeader := realHeader bitOr: 1 << MethodHeaderFlagBitPosition.
+ 		 (self isCogMethodReference: rawHeader)
+ 			ifTrue: [(self cCoerceSimple: rawHeader to: #'CogMethod *') methodHeader: realHeader]
+ 			ifFalse: [objectMemory storePointerUnchecked: 0 ofObject: aMethod withValue: realHeader]]
+diff --git a/smalltalksrc/VMMaker/StackInterpreter.class.st b/smalltalksrc/VMMaker/StackInterpreter.class.st
+index f9c6511db..1100b493c 100644
+--- a/smalltalksrc/VMMaker/StackInterpreter.class.st
++++ b/smalltalksrc/VMMaker/StackInterpreter.class.st
+@@ -428,6 +428,7 @@ Class {
+ 		'MaxJumpBuf',
+ 		'MaxPrimitiveIndex',
+ 		'MaxQuickPrimitiveIndex',
++		'MethodHeaderArgCountHighBitShift',
+ 		'MethodHeaderArgCountShift',
+ 		'MethodHeaderFlagBitPosition',
+ 		'MethodHeaderTempCountShift',
+@@ -932,11 +933,12 @@ StackInterpreter class >> initializeMethodIndices [
+ 	LargeContextBit := 16r20000 << tagBits.  "This bit set in method headers if large context is needed."
+ 	MethodHeaderTempCountShift := 18 + tagBits.
+ 	MethodHeaderArgCountShift := 24 + tagBits.
++	MethodHeaderArgCountHighBitShift := 25 + tagBits. "Moves bit 29 to bit 4, the fifth bit of the argument count"
+ 	AlternateHeaderHasPrimFlag := 16r10000 << tagBits.
+ 	AlternateHeaderIsOptimizedFlag := 16r8000 << tagBits.
+ 	AlternateHeaderNumLiteralsMask := 16r7FFF. "N.B.  *not* shifted"
+-	"The position of the unused flag bit in the method header, not including tag bit(s).
+-	 Bits 28 & 29 are free for use as flag bits."
++	"The position of the flag bit in the method header, including tag bit(s).
++	 Bit 29 is the fifth bit of the argument count."
+ 	MethodHeaderFlagBitPosition := 28 + tagBits.
+ ]
+ 
+@@ -2114,8 +2116,11 @@ StackInterpreter >> argumentCountOfClosure: closurePointer [
+ 
+ { #category : 'compiled methods' }
+ StackInterpreter >> argumentCountOfMethodHeader: header [
++	"The low four bits of the count are bits 24 to 27 of the header, and its fifth bit is bit 29.
++	 Bit 28, between them, is the flag bit."
+ 	<api>
+-	^header >> MethodHeaderArgCountShift bitAnd: 16rF
++	^(header >> MethodHeaderArgCountShift bitAnd: 16rF)
++	+ (header >> MethodHeaderArgCountHighBitShift bitAnd: 16r10)
+ ]
+ 
+ { #category : 'utilities' }
+@@ -6902,12 +6907,14 @@ StackInterpreter >> getCogVMFeatureFlags [
+ 	"Answer an array of flags indicating various optional features of the Cog VM.
+ 	 Bit 0: unused
+ 	 Bit 1: supports immutablity (IMMUTABILITY)
+-	 Bit 2: suffers from a UNIX setitimer signal-based heartbeat"
++	 Bit 2: suffers from a UNIX setitimer signal-based heartbeat
++	 Bit 10: methods and blocks can have up to 31 arguments, not 15"
+ 
+ 	^ objectMemory integerObjectOf: (IMMUTABILITY
+ 			   ifTrue: [ 2 ]
+ 			   ifFalse: [ 0 ])
+ 		  + (self cppIf: #ITIMER_HEARTBEAT ifTrue: [ 4 ] ifFalse: [ 0 ])
++		  + 1024
+ ]
+ 
+ { #category : 'internal interpreter access' }
+diff --git a/smalltalksrc/VMMakerTests/VMByteCodesTest.class.st b/smalltalksrc/VMMakerTests/VMByteCodesTest.class.st
+index 165ab6275..34e382a94 100644
+--- a/smalltalksrc/VMMakerTests/VMByteCodesTest.class.st
++++ b/smalltalksrc/VMMakerTests/VMByteCodesTest.class.st
+@@ -193,6 +193,25 @@ VMByteCodesTest >> testAddVectorBytecode [
+ 	
+ ]
+ 
++{ #category : 'tests-send' }
++VMByteCodesTest >> testArgumentCountOfMethodHeader [
++	"The five bits of the argument count are not together in the header: check them with all the
++	 bits around them cleared, and with all of them set."
++
++	| argumentBits |
++	argumentBits := 16r2F000000.
++	0 to: 31 do: [ :count |
++		| header |
++		header := ((count bitAnd: 15) bitShift: 24) + ((count bitAnd: 16) bitShift: 25).
++		self
++			assert: (interpreter argumentCountOfMethodHeader: (memory integerObjectOf: header))
++			equals: count.
++		self
++			assert: (interpreter argumentCountOfMethodHeader:
++				 (memory integerObjectOf: header + (16r3FFFFFFF - argumentBits)))
++			equals: count ]
++]
++
+ { #category : 'tests-simd' }
+ VMByteCodesTest >> testArraySumUsingVectorBytecode [
+ 	| cm x y result simulatedMethod z |
+@@ -600,6 +619,73 @@ VMByteCodesTest >> testReturnsMarriedFrameWidowsContext [
+ 	self assert: (interpreter isWidowedContext: topFrameContext)
+ ]
+ 
++{ #category : 'tests-send' }
++VMByteCodesTest >> testSendMessageWith15Arguments [
++
++	self testSendMessageWithArguments: 15
++]
++
++{ #category : 'tests-send' }
++VMByteCodesTest >> testSendMessageWith16Arguments [
++
++	self testSendMessageWithArguments: 16
++]
++
++{ #category : 'tests-send' }
++VMByteCodesTest >> testSendMessageWith31Arguments [
++
++	self testSendMessageWithArguments: 31
++]
++
++{ #category : 'tests-send' }
++VMByteCodesTest >> testSendMessageWithArguments: count [
++	"Interpret the send of a message with count arguments up to the return of the method, that
++	 answers its last argument."
++
++	| selectorOop caller callee receiver receiverClass arguments |
++	selectorOop := memory integerObjectOf: 42.
++	caller := methodBuilder newMethod
++		          literals: { selectorOop };
++		          isSmall: false;
++		          bytecodes: {
++				          225. (count // 8).
++				          234. (count \\ 8) } asByteArray;
++		          buildMethod.
++	callee := methodBuilder newMethod
++		          numberOfArguments: count;
++		          numberOfTemporaries: count;
++		          isSmall: false;
++		          bytecodes: { 229. (count - 1). 92 } asByteArray;
++		          buildMethod.
++
++	receiver := memory integerObjectOf: 41.
++	receiverClass := self setSmallIntegerClassIntoClassTable.
++	self setUpMethodDictionaryIn: receiverClass.
++	self
++		installSelector: selectorOop
++		method: callee
++		inMethodDictionary:
++		(memory fetchPointer: MethodDictionaryIndex ofObject: receiverClass).
++
++	arguments := (1 to: count) collect: [ :index | memory integerObjectOf: index ].
++	stackBuilder addNewFrame
++		method: caller;
++		stack: { receiver } , arguments.
++	stackBuilder buildStack.
++	interpreter methodDictLinearSearchLimit: 3.
++	interpreter setBreakSelector: nil.
++
++	interpreter interpretUntilReturn.
++
++	self assert: (interpreter frameNumArgs: interpreter framePointer) equals: count.
++	self assert: (interpreter frameReceiver: interpreter framePointer) equals: receiver.
++	arguments withIndexDo: [ :argument :index |
++		self
++			assert: (interpreter temporary: index - 1 in: interpreter framePointer)
++			equals: argument ].
++	self assert: interpreter stackTop equals: arguments last
++]
++
+ { #category : 'tests-send' }
+ VMByteCodesTest >> testSendMessageWithTwoArgumentsMakeAFrame [
+ 
+diff --git a/smalltalksrc/VMMakerTests/VMCompiledCodeBuilder.class.st b/smalltalksrc/VMMakerTests/VMCompiledCodeBuilder.class.st
+index a12f0e88c..020c2f3c2 100644
+--- a/smalltalksrc/VMMakerTests/VMCompiledCodeBuilder.class.st
++++ b/smalltalksrc/VMMakerTests/VMCompiledCodeBuilder.class.st
+@@ -46,7 +46,8 @@ VMCompiledCodeBuilder >> buildMethod [
+ { #category : 'building' }
+ VMCompiledCodeBuilder >> buildMethodHeader [
+ 
+-	^  (numberOfArguments bitShift: 24)
++	^  ((numberOfArguments bitAnd: 15) bitShift: 24)
++		+ ((numberOfArguments bitAnd: 16) bitShift: 25) "The fifth bit of the count is bit 29"
+ 		+ (numberOfTemporaries bitShift: 18) 
+ 		+ (isSmall ifTrue: [ 0 ] ifFalse: [ 1 bitShift: 17 ])
+ 		+ literals size 
+diff --git a/smalltalksrc/VMMakerTests/VMJitMethodTest.class.st b/smalltalksrc/VMMakerTests/VMJitMethodTest.class.st
+index 2d971604b..867f7fcb0 100644
+--- a/smalltalksrc/VMMakerTests/VMJitMethodTest.class.st
++++ b/smalltalksrc/VMMakerTests/VMJitMethodTest.class.st
+@@ -348,6 +348,45 @@ VMJitMethodTest >> testCompilingAddMessageSendWithConstants8 [
+ 		equals: 42 - 1
+ ]
+ 
++{ #category : 'tests' }
++VMJitMethodTest >> testMethodWith16Arguments [
++
++	self testMethodWithArguments: 16
++]
++
++{ #category : 'tests' }
++VMJitMethodTest >> testMethodWith31Arguments [
++
++	self testMethodWithArguments: 31
++]
++
++{ #category : 'tests' }
++VMJitMethodTest >> testMethodWithArguments: count [
++	"Compile a method that answers its last argument, and run its machine code: it has to find the
++	 argument, and to pop all of them when it returns."
++
++	| method machineCode arguments stackPointer |
++	method := methodBuilder newMethod
++		          numberOfArguments: count;
++		          numberOfTemporaries: count;
++		          isSmall: false;
++		          bytecodes: { 229. (count - 1). 92 } asByteArray;
++		          buildMethod.
++	machineCode := cogit cog: method selector: memory nilObject.
++	self assert: machineCode cmNumArgs equals: count.
++
++	arguments := (1 to: count) collect: [ :index | memory integerObjectOf: index ].
++	stackPointer := machineSimulator smalltalkStackPointerRegisterValue.
++	self
++		callCogMethod: machineCode
++		receiver: memory nilObject
++		arguments: arguments
++		returnAddress: callerAddress.
++
++	self assert: machineSimulator receiverRegisterValue equals: arguments last.
++	self assert: machineSimulator smalltalkStackPointerRegisterValue equals: stackPointer
++]
++
+ { #category : 'tests' }
+ VMJitMethodTest >> testMixedInlinedLiteralsSmoteTest [
+ 	| callingMethod |
