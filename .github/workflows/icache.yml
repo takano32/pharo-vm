@@ -1,0 +1,145 @@
+name: Flush only the code that was rewritten
+# The VM for aarch64 as the project has it and with vm/fix.patch: how much instruction cache each flushes, how long
+# the same work takes, the VM's own tests and the image's tests.  Measurements only; nothing here is meant to be merged.
+# The generated C of the VM as the project has it comes from the run UP_C of another branch of this repository.
+on: [push]
+permissions: {contents: read, actions: read}
+env:
+  UP_C: '53253247856'
+  RAW: https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the C with the change, in the project's docker image
+        run: |
+          curl -fsSL -o Dockerfile $RAW/docker/ubuntu-amd64/Dockerfile
+          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
+          mkdir -p work vms && chmod 777 work vms
+          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh generate /work /vms
+      - uses: actions/upload-artifact@v4
+        with: {name: generated-fix, path: vms/generated-fix.tar.gz}
+  build:
+    needs: generate
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-x86_64, path: given, run-id: '${{ env.UP_C }}', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {name: generated-fix, path: given}
+      - name: Build the VMs in the project's docker image
+        run: |
+          curl -fsSL -o Dockerfile $RAW/docker/ubuntu-arm64/Dockerfile
+          sed -i 's|^FROM arm64v8/ubuntu as|FROM arm64v8/ubuntu:22.04 as|' Dockerfile
+          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
+          tar -C given -xzf given/vms.tar.gz vms/generated.tar.gz
+          mkdir -p work vms && chmod 777 work vms
+          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh build /work /vms /here/given/vms/generated.tar.gz /here/given/generated-fix.tar.gz
+          tar -czf vms.tar.gz vms
+      - uses: actions/upload-artifact@v4
+        with: {name: vms-aarch64, path: vms.tar.gz}
+  compare:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-22.04-arm]
+        box: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-aarch64, path: .}
+      - run: tar -xzf vms.tar.gz && bash bench/compare.sh vms out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "compare-${{ matrix.os }}-${{ matrix.box }}", path: out}
+  image-tests:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        vm: [up, fix, second]
+        round: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-aarch64, path: .}
+      - name: The image's tests, as the project's Jenkinsfile runs them
+        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
+        run: |
+          tar -xzf vms.tar.gz; mkdir runTests; cd runTests
+          wget -q -O - https://get.pharo.org/64/140 | bash
+          cp -a ../vms/${{ matrix.vm }}/. .
+          curl -fsSL -o patch.st $RAW/scripts/patchPharoPreTests.st
+          ./pharo --logLevel=4 Pharo.image st --save --quit patch.st
+          timeout 3600 ./pharo --logLevel=4 Pharo.image test --junit-xml-output --stage-name flush '.*' > ../tests.txt 2>&1 || echo "ended with $?"
+          tail -5 ../tests.txt
+          tar -czf ../tests.tar.gz *.xml ../tests.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "tests-${{ matrix.vm }}-${{ matrix.round }}", path: tests.tar.gz}
+  vmmaker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [up, fix, tests-only]
+    steps:
+      - uses: actions/checkout@v4
+      - name: The VM's own tests, on x86_64 (they simulate every processor)
+        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3 uuid-dev libssl-dev libtool automake
+          bash vm/image.sh libraries libs
+          case ${{ matrix.what }} in
+            up) bash vm/image.sh image vmmaker;;
+            fix) bash vm/image.sh image vmmaker vm/fix.patch;;
+            tests-only) bash vm/image.sh image vmmaker vm/fix.patch '*VMMakerTests*';;
+          esac
+          tar -C vmmaker -czf image.tar.gz $(cd vmmaker && ls *.image *.changes *.sources)
+          cp libs/*.so vmmaker/; mkdir results; cd vmmaker; export LD_LIBRARY_PATH=$PWD
+          timeout 1200 ./vm/pharo --headless VMMaker.image st --quit ../bench/classes.st VMCodeCompactionTest 2>&1 | tee ../results/classes.txt | head -60
+          if [ ${{ matrix.what }} != tests-only ]; then
+            for p in VMMakerTests Slang-Tests; do timeout 3600 ./vm/pharo --headless --logLevel=4 VMMaker.image test --junit-xml-output $p > ../results/$p.txt 2>&1 || echo "$p ended with $?"; tail -n 3 ../results/$p.txt | cut -c1-300; done
+            tar -czf ../results/xml.tar.gz *.xml
+          fi
+      - uses: actions/upload-artifact@v4
+        with: {name: "image-${{ matrix.what }}", path: image.tar.gz}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "vm-tests-${{ matrix.what }}", path: results}
+  vm-tests-arm:
+    needs: [build, vmmaker]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [up, fix]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: vms-aarch64, path: .}
+      - uses: actions/download-artifact@v4
+        with: {name: "image-${{ matrix.what }}", path: .}
+      - name: The VM's own tests on aarch64, run by the VM of the same kind
+        env: {PHARO_CI_TESTING_ENVIRONMENT: "true"}
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends cmake gcc g++
+          tar -xzf vms.tar.gz; mkdir vmmaker results; tar -C vmmaker -xzf image.tar.gz; bash vm/image.sh libraries libs; cp libs/*.so vmmaker/
+          cd vmmaker; d=$PWD/../vms/${{ matrix.what }}/lib; export LD_LIBRARY_PATH=$PWD:$d SQUEAK_PLUGINS=$d
+          for p in VMMakerTests Slang-Tests; do timeout 7200 $d/pharo --headless --logLevel=4 VMMaker.image test --junit-xml-output $p > ../results/$p.txt 2>&1 || echo "$p ended with $?"; tail -n 3 ../results/$p.txt | cut -c1-300; done
+          tar -czf ../results/xml.tar.gz *.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "vm-tests-arm-${{ matrix.what }}", path: results}
