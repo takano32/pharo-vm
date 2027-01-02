@@ -1,73 +1,9 @@
 name: Ask the code zone for a selector
-# The VM as the project has it and with vm/fix.patch: how long the same work takes, and the
-# VM's own tests.  Measurements only; nothing here is meant to be merged.
+# The VM's own tests with vm/fix.patch. The commit before this one has the comparison of the VMs.  Measurements only; nothing here is meant to be merged.
 # The generated C of the VM as the project has it comes from the run UP_C (another branch of this repository).
 on: [push]
 permissions: {contents: read, actions: read}
-env:
-  UP_C: '53253247856'
-  RAW: https://raw.githubusercontent.com/pharo-project/pharo-vm/bba6d0ed7873651cb4e911626de82dc11e96e71a
 jobs:
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: vms-x86_64, path: given, run-id: '${{ env.UP_C }}', github-token: '${{ github.token }}'}
-      - name: Build the VMs in the project's docker image
-        run: |
-          curl -fsSL -o Dockerfile $RAW/docker/ubuntu-amd64/Dockerfile
-          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
-          tar -C given -xzf given/vms.tar.gz vms/generated.tar.gz
-          mkdir -p work vms && chmod 777 work vms
-          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh /work /vms /here/given/vms/generated.tar.gz
-          tar -czf vms.tar.gz vms; mkdir c; cp vms/generated-*.tar.gz c/
-      - uses: actions/upload-artifact@v4
-        with: {name: vms-X64, path: vms.tar.gz}
-      - uses: actions/upload-artifact@v4
-        with: {name: generated, path: c}
-  build-arm:
-    needs: build
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: vms-x86_64, path: given, run-id: '${{ env.UP_C }}', github-token: '${{ github.token }}'}
-      - uses: actions/download-artifact@v4
-        with: {name: generated, path: given/c}
-      - name: Build the VMs in the project's docker image
-        run: |
-          curl -fsSL -o Dockerfile $RAW/docker/ubuntu-arm64/Dockerfile
-          sed -i 's|^FROM arm64v8/ubuntu as|FROM arm64v8/ubuntu:22.04 as|' Dockerfile
-          mkdir ctx && docker build -q -t pharo-vm-build -f Dockerfile ctx
-          tar -C given -xzf given/vms.tar.gz vms/generated.tar.gz
-          mkdir -p work vms && chmod 777 work vms
-          docker run --rm -v "$PWD:/here:ro" -v "$PWD/work:/work" -v "$PWD/vms:/vms" pharo-vm-build bash /here/vm/build.sh /work /vms /here/given/vms/generated.tar.gz /here/given/c
-          tar -czf vms.tar.gz vms
-      - uses: actions/upload-artifact@v4
-        with: {name: vms-ARM64, path: vms.tar.gz}
-  compare:
-    needs: [build, build-arm]
-    if: always() && needs.build.result == 'success'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        box: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: {name: "vms-${{ runner.arch }}", path: .}
-      - run: |
-          [ "$(uname -m)" = aarch64 ] || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends libpcre3; }
-          tar -xzf vms.tar.gz && bash bench/compare.sh vms out
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: "compare-${{ matrix.os }}-${{ matrix.box }}", path: out}
   vmmaker:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
