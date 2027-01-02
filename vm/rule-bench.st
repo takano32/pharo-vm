@@ -5,7 +5,9 @@
    natural            nothing is steered; <fillers> small methods are compiled to machine code first, as shift.st does
    <loop>:<plus>      SmallInteger>>+ is thrown out of the code zone and compiled again where its address has the
                       remainder <plus> by 64, then the loop's method where its address has the remainder <loop>
- Lines: 'us compiled: <times>', 'where loop <address> plus <address>'."
+ Lines: 'us compiled: <times>', 'where loop <address> plus <address>'.
+ Then the same for a second loop (sum := sum + i), which is compiled to machine code only after the first has been timed:
+ 'us empty: <times>', 'where empty <address>'."
 | out args mode shift reps percent scaled where addressOf free fillers fillerIndex nextFiller steer plusMethod poke hex times loopAt plusAt wanted |
 out := Stdio stdout.
 args := Smalltalk commandLine arguments.
@@ -23,6 +25,11 @@ Object compile: 'lpCompiledLoop: n
 	| sum |
 	sum := 0.
 	1 to: n do: [ :i | sum := sum + (i bitAnd: 255) ].
+	^ sum'.
+Object compile: 'lpEmptyLoop: n
+	| sum |
+	sum := 0.
+	1 to: n do: [ :i | sum := sum + i ].
 	^ sum'.
 fillers := (1 to: 700) collect: [ :k |
 	Object compile: 'lpFiller' , k asString , ' | a | a := self. ' , (String streamContents: [ :s | k * 5 \\ 8 * 3 timesRepeat: [ s nextPutAll: ' a := a yourself.' ] ]) , ' ^ a'.
@@ -70,3 +77,12 @@ out nextPutAll: 'us compiled:'.
 times do: [ :t | out nextPutAll: ' '; print: t ].
 out lf.
 out nextPutAll: 'where loop '; nextPutAll: (hex value: (addressOf value: Object >> #lpCompiledLoop:)); nextPutAll: ' plus '; nextPutAll: (hex value: (addressOf value: plusMethod)); nextPutAll: ' fillers '; print: fillerIndex; lf; flush.
+nil lpEmptyLoop: (scaled value: 3000000).
+times := (1 to: reps) collect: [ :k | | start |
+	start := Time microsecondClockValue.
+	nil lpEmptyLoop: (scaled value: 3000000).
+	Time microsecondClockValue - start ].
+out nextPutAll: 'us empty:'.
+times do: [ :t | out nextPutAll: ' '; print: t ].
+out lf.
+out nextPutAll: 'where empty '; nextPutAll: (hex value: (addressOf value: Object >> #lpEmptyLoop:)); lf; flush.
