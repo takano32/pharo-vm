@@ -13,3 +13,10 @@ and times one pass through the loop. `blobs.h` holds that machine code, cut from
 boundary (what assemblers do for Intel's JCC erratum); the other switches are listed at the head of `jitplace.c`.
 
 The workflow runs `steps.txt` on several runners and uploads the tables.
+
+## In the VM
+
+`vm/build.sh` builds the VM before and after a change to where the JIT puts its methods (`vm/place.patch`), and
+`vm/lines.py` times both on the runner: one loop launch after launch with the start of the code zone moved through
+the eight places of a line, and nine small tasks. `vm/place64.patch` is the same change with the weights for
+processors that fetch by 64-byte lines only, to see what choosing the weights by processor would add.

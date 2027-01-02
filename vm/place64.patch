@@ -1,0 +1,898 @@
+diff --git a/smalltalksrc/VMMaker/CogAbstractInstruction.class.st b/smalltalksrc/VMMaker/CogAbstractInstruction.class.st
+index 78370a891..dbad60b90 100644
+--- a/smalltalksrc/VMMaker/CogAbstractInstruction.class.st
++++ b/smalltalksrc/VMMaker/CogAbstractInstruction.class.st
+@@ -1692,6 +1692,14 @@ CogAbstractInstruction >> sizePCDependentInstructionAt: eventualAbsoluteAddress
+ 	self subclassResponsibility
+ ]
+ 
++{ #category : 'testing' }
++CogAbstractInstruction >> speedDependsOnPlaceInLine [
++	"Answer if it is worth choosing where in a cache line a method starts.
++	 See Cogit>>gapForPlaceInLine."
++	<inline: true>
++	^false
++]
++
+ { #category : 'accessing' }
+ CogAbstractInstruction >> stackPageInterruptHeadroomBytes [
+ 	"Return a minimum amount of headroom for each stack page (in bytes).  In a
+@@ -1706,6 +1714,17 @@ CogAbstractInstruction >> stackPointerAlignment [
+ 	^ cogit objectMemory wordSize 
+ ]
+ 
++{ #category : 'accessing' }
++CogAbstractInstruction >> startOfJumpAfter: previous [
++	"Answer the address of the first byte of what the processor decodes as the jump, call or
++	 return that I am.  previous is the instruction that runs just before me, or nil.
++	 See Cogit>>addCostOfJump:after:to:."
++	<var: #previous type: #'AbstractInstruction *'>
++	<returnTypeC: #usqInt>
++	<inline: true>
++	^address
++]
++
+ { #category : 'inline cacheing' }
+ CogAbstractInstruction >> storeLiteral32: literal32 beforeFollowingAddress: followingAddress [
+ 	"Answer the constant loaded by the instruction sequence just before this address:"
+diff --git a/smalltalksrc/VMMaker/CogInLineLiteralsX64Compiler.class.st b/smalltalksrc/VMMaker/CogInLineLiteralsX64Compiler.class.st
+index 3b11ba1e1..8af69d181 100644
+--- a/smalltalksrc/VMMaker/CogInLineLiteralsX64Compiler.class.st
++++ b/smalltalksrc/VMMaker/CogInLineLiteralsX64Compiler.class.st
+@@ -277,6 +277,13 @@ CogInLineLiteralsX64Compiler >> sizePCDependentInstructionAt: eventualAbsoluteAd
+ 	^machineCodeSize "Slang can't inline the switch into the ifTrue:ifFalse: correctly"
+ ]
+ 
++{ #category : 'testing' }
++CogInLineLiteralsX64Compiler >> speedDependsOnPlaceInLine [
++	"The decoders and the cache of decoded instructions work on aligned blocks of 32 or 64 bytes."
++	<inline: true>
++	^true
++]
++
+ { #category : 'inline cacheing' }
+ CogInLineLiteralsX64Compiler >> storeLiteral: literal beforeFollowingAddress: followingAddress [
+ 	"Rewrite the literal in the instruction immediately preceding followingAddress.
+diff --git a/smalltalksrc/VMMaker/CogMethod.class.st b/smalltalksrc/VMMaker/CogMethod.class.st
+index 33878fde4..86e4ba3d3 100644
+--- a/smalltalksrc/VMMaker/CogMethod.class.st
++++ b/smalltalksrc/VMMaker/CogMethod.class.st
+@@ -39,7 +39,8 @@ Class {
+ 		'cmUsageCount',
+ 		'cmUsesPenultimateLit',
+ 		'cbUsesInstVars',
+-		'cmUnusedFlags',
++		'cmKeepsLineOffset',
++		'cmUnusedFlag',
+ 		'stackCheckOffset',
+ 		'blockSize',
+ 		'picUsage',
+@@ -112,7 +113,8 @@ CogMethod class >> instVarNamesAndTypesForTranslationDo: aBinaryBlock [
+ 						 ([ 'cmUsesPenultimateLit' ]
+ 						  -> [ #( unsigned #Boolean ' : 1' ) ]).
+ 						 ([ 'cbUsesInstVars' ] -> [ #( unsigned #Boolean ' : 1' ) ]).
+-						 ([ 'cmUnusedFlags' ] -> [ #( unsigned ' : 2' ) ]).
++						 ([ 'cmKeepsLineOffset' ] -> [ #( unsigned #Boolean ' : 1' ) ]).
++						 ([ 'cmUnusedFlag' ] -> [ #( unsigned ' : 1' ) ]).
+ 						 ([ 'stackCheckOffset' ] -> [ #( unsigned ' : 12' ) ]). "See MaxStackCheckOffset in initialize. a.k.a. picNumCases"
+ 						 ([ 'blockSize' ] -> [ #'unsigned short' ]). "See MaxMethodSize in initialize"
+ 						 ([ 'picUsage' ] -> [ #'unsigned short' ]).
+@@ -176,6 +178,19 @@ CogMethod >> cmIsFullBlock [
+ 	^ self picHasMNUCaseOrCMIsFullBlock
+ ]
+ 
++{ #category : 'accessing' }
++CogMethod >> cmKeepsLineOffset [
++	"Answer whether compaction may move me only by a multiple of CodeLineSize."
++
++	^cmKeepsLineOffset
++]
++
++{ #category : 'accessing' }
++CogMethod >> cmKeepsLineOffset: anObject [
++
++	^cmKeepsLineOffset := anObject
++]
++
+ { #category : 'accessing' }
+ CogMethod >> cmNumArgs [
+ 	"Answer the value of cmNumArgs"
+diff --git a/smalltalksrc/VMMaker/CogMethodConstants.class.st b/smalltalksrc/VMMaker/CogMethodConstants.class.st
+index b85ef1988..8b9582dbf 100644
+--- a/smalltalksrc/VMMaker/CogMethodConstants.class.st
++++ b/smalltalksrc/VMMaker/CogMethodConstants.class.st
+@@ -10,8 +10,10 @@ Class {
+ 		'CMOpenPIC',
+ 		'CMPolymorphicIC',
+ 		'CheckAllocationFillerAfterPrimCall',
++		'CodeLineSize',
+ 		'CompletePrimitive',
+ 		'EncounteredUnknownBytecode',
++		'GapMarker',
+ 		'InsufficientCodeSpace',
+ 		'MaxLiteralCountForCompile',
+ 		'MaxMethodSize',
+diff --git a/smalltalksrc/VMMaker/CogMethodSurrogate32.class.st b/smalltalksrc/VMMaker/CogMethodSurrogate32.class.st
+index 3cb418350..b2804ccb3 100644
+--- a/smalltalksrc/VMMaker/CogMethodSurrogate32.class.st
++++ b/smalltalksrc/VMMaker/CogMethodSurrogate32.class.st
+@@ -88,6 +88,19 @@ CogMethodSurrogate32 >> cmIsUnlinked: aValue [
+ 	^aValue
+ ]
+ 
++{ #category : 'accessing' }
++CogMethodSurrogate32 >> cmKeepsLineOffset [
++	^(((memory unsignedByteAt: address + 2 + baseHeaderSize) bitShift: -2) bitAnd: 16r1) ~= 0
++]
++
++{ #category : 'accessing' }
++CogMethodSurrogate32 >> cmKeepsLineOffset: aValue [
++	memory
++		unsignedByteAt: address + baseHeaderSize + 2
++		put: (((memory unsignedByteAt: address + baseHeaderSize + 2) bitAnd: 16rFB) + ((aValue ifTrue: [1] ifFalse: [0]) bitShift: 2)).
++	^aValue
++]
++
+ { #category : 'accessing' }
+ CogMethodSurrogate32 >> cmNumArgs [
+ 	^memory unsignedByteAt: address + 0 + baseHeaderSize
+diff --git a/smalltalksrc/VMMaker/CogMethodSurrogate64.class.st b/smalltalksrc/VMMaker/CogMethodSurrogate64.class.st
+index f3ca449b8..7960387ca 100644
+--- a/smalltalksrc/VMMaker/CogMethodSurrogate64.class.st
++++ b/smalltalksrc/VMMaker/CogMethodSurrogate64.class.st
+@@ -88,6 +88,19 @@ CogMethodSurrogate64 >> cmIsUnlinked: aValue [
+ 	^aValue
+ ]
+ 
++{ #category : 'accessing' }
++CogMethodSurrogate64 >> cmKeepsLineOffset [
++	^(((memory unsignedByteAt: address + 2 + baseHeaderSize) bitShift: -2) bitAnd: 16r1) ~= 0
++]
++
++{ #category : 'accessing' }
++CogMethodSurrogate64 >> cmKeepsLineOffset: aValue [
++	memory
++		unsignedByteAt: address + baseHeaderSize + 2
++		put: (((memory unsignedByteAt: address + baseHeaderSize + 2) bitAnd: 16rFB) + ((aValue ifTrue: [1] ifFalse: [0]) bitShift: 2)).
++	^aValue
++]
++
+ { #category : 'accessing' }
+ CogMethodSurrogate64 >> cmNumArgs [
+ 	^memory unsignedByteAt: address + 0 + baseHeaderSize
+diff --git a/smalltalksrc/VMMaker/CogMethodZone.class.st b/smalltalksrc/VMMaker/CogMethodZone.class.st
+index 2fa95340e..ee338d457 100644
+--- a/smalltalksrc/VMMaker/CogMethodZone.class.st
++++ b/smalltalksrc/VMMaker/CogMethodZone.class.st
+@@ -148,6 +148,21 @@ CogMethodZone >> addToYoungReferrers: cogMethod [
+ 	objectMemory longAt: youngReferrers put: cogMethod asUnsignedInteger
+ ]
+ 
++{ #category : 'compaction' }
++CogMethodZone >> addressFor: cogMethod afterCompactionUpTo: address [
++	"Answer where compaction puts cogMethod when the methods before it end at address.
++	 A method that keeps its line offset is never moved up: the distance added is at most
++	 the distance that the method is from address.  There is no gap before the first method,
++	 because walking the zone starts at baseAddress."
++	<var: #cogMethod type: #'CogMethod *'>
++	<var: #address type: #usqInt>
++	<returnTypeC: #usqInt>
++	<inline: true>
++	^(cogMethod cmKeepsLineOffset and: [address > baseAddress])
++		ifTrue: [address + (cogMethod asUnsignedInteger - address bitAnd: CodeLineSize - 1)]
++		ifFalse: [address]
++]
++
+ { #category : 'allocating' }
+ CogMethodZone >> allocate: numBytes [
+ 	| roundedBytes allocation |
+@@ -161,6 +176,17 @@ CogMethodZone >> allocate: numBytes [
+ 	^allocation
+ ]
+ 
++{ #category : 'allocating' }
++CogMethodZone >> allocate: numBytes afterGap: gapSize [
++	"As allocate:, leaving gapSize bytes free before the block.  The gap becomes
++	 invisible to those that walk the zone with fillGapFrom:to:."
++	| allocation |
++	allocation := self allocate: gapSize + numBytes.
++	allocation = 0 ifTrue:
++		[^0].
++	^allocation + gapSize
++]
++
+ { #category : 'allocating' }
+ CogMethodZone >> allocationLimit [
+ 	<inline: true>
+@@ -232,18 +258,20 @@ CogMethodZone >> cogit [
+ 
+ { #category : 'compaction' }
+ CogMethodZone >> compactCompiledCode [
+-
+ 	<var: #source type: #'CogMethod *'>
+ 	<var: #dest type: #'CogMethod *'>
+-	| objectHeaderValue source dest |
++	<var: #endOfLastMethod type: #usqInt>
++	| objectHeaderValue source dest endOfLastMethod |
+ 	compactionInProgress := true.
+ 	objectHeaderValue := objectMemory nullHeaderForMachineCodeMethod.
+ 	source := coInterpreter cCoerceSimple: baseAddress to: #'CogMethod *'.
++	endOfLastMethod := baseAddress.
+ 	self voidMegamorphicICList. "The list will be rebuilt with the current live set"
+ 	methodCount := 0.
+ 	[ source < self limitZony and: [ source cmType ~= CMFree ] ]
+ 		whileTrue: [
+ 			self assert: (cogit cogMethodDoesntLookKosher: source) = 0.
++			self assert: source objectHeader = 0. "See planCompaction; methods before the first free one don't move"
+ 			source objectHeader: objectHeaderValue.
+ 			source cmUsageCount > 0 ifTrue: [
+ 				source cmUsageCount: source cmUsageCount // 2 ].
+@@ -251,19 +279,23 @@ CogMethodZone >> compactCompiledCode [
+ 			source cmType = CMMegamorphicIC ifTrue: [
+ 				self addToMegamorphicICList: source ].
+ 			methodCount := methodCount + 1.
++			endOfLastMethod := source asUnsignedInteger + source blockSize.
+ 			source := self methodAfter: source ].
+ 	source >= self limitZony ifTrue: [
+ 		^ self halt: 'no free methods; cannot compact.' ].
+-	dest := source.
+ 	[ source < self limitZony ] whileTrue: [
+ 		| byteSize |
+ 		self assert: (cogit maybeFreeCogMethodDoesntLookKosher: source) = 0.
+-
+ 		byteSize := source blockSize.
+-
+ 		source cmType ~= CMFree ifTrue: [
+ 			methodCount := methodCount + 1.
++			dest := coInterpreter
++				cCoerceSimple: source asInteger + source objectHeader asInteger
++				to: #'CogMethod *'.
++			self assert: (dest asUnsignedInteger >= endOfLastMethod and: [ dest <= source ]).
+ 			objectMemory memmove: dest _: source _: byteSize.
++			self fillGapFrom: endOfLastMethod to: dest asUnsignedInteger.
++			endOfLastMethod := dest asUnsignedInteger + byteSize.
+ 			dest objectHeader: objectHeaderValue.
+ 			dest cmType = CMMethod
+ 				ifTrue: [ "
+@@ -282,15 +314,11 @@ CogMethodZone >> compactCompiledCode [
+ 					dest cmType = CMMegamorphicIC ifTrue: [
+ 						self addToMegamorphicICList: dest ] ].
+ 			dest cmUsageCount > 0 ifTrue: [
+-				dest cmUsageCount: dest cmUsageCount // 2 ].
+-			dest := self methodAfter: dest ].
++				dest cmUsageCount: dest cmUsageCount // 2 ] ].
+ 		"One would like to write `source := self methodAfter: source` here.
+-		 That's not possible because we nuked it from existence. This here is
+-		 therefore an inlined copy of that method"
+-		source := coInterpreter
+-		cCoerceSimple: (self roundUpLength: source asInteger + byteSize)
+-		to: #'CogMethod *'. ].
+-	mzFreeStart := dest asUnsignedInteger.
++		 That's not possible because we nuked it from existence."
++		source := self methodFrom: source asUnsignedInteger + byteSize ].
++	mzFreeStart := endOfLastMethod.
+ 	methodBytesFreedSinceLastCompaction := 0.
+ 	compactionInProgress := false
+ ]
+@@ -315,6 +343,15 @@ CogMethodZone >> ensureInYoungReferrers: cogMethod [
+ 		 self addToYoungReferrers: cogMethod]
+ ]
+ 
++{ #category : 'allocating' }
++CogMethodZone >> fillGapFrom: start to: end [
++	"Mark the double words between two methods so that methodFrom: skips them."
++	<var: #start type: #usqInt>
++	<var: #end type: #usqInt>
++	start to: end - 1 by: 8 do:
++		[:address| objectMemory long64At: address put: GapMarker]
++]
++
+ { #category : 'jit - api' }
+ CogMethodZone >> followForwardedLiteralsInMegamorphicICList [
+ 	<option: #SpurObjectMemory>
+@@ -450,10 +487,9 @@ CogMethodZone >> megamorphicICWithSelector: aSelector [
+ { #category : 'accessing' }
+ CogMethodZone >> methodAfter: cogMethod [
+ 	<var: #cogMethod type: #'CogMethod *'>
++	<returnTypeC: #'CogMethod *'>
+ 	<inline: true>
+-	^coInterpreter
+-		cCoerceSimple: (self roundUpLength: cogMethod asInteger + cogMethod blockSize)
+-		to: #'CogMethod *'
++	^self methodFrom: cogMethod asUnsignedInteger + cogMethod blockSize
+ ]
+ 
+ { #category : 'accessing' }
+@@ -483,6 +519,23 @@ CogMethodZone >> methodFor: address [
+ 	^0
+ ]
+ 
++{ #category : 'accessing' }
++CogMethodZone >> methodFrom: endOfMethod [
++	"Answer the method that follows the one that ends at endOfMethod, or the end of the zone.
++	 There may be a gap before a method; see Cogit>>gapForPlaceInLine.
++	 The marker is never the first word of a method, which is an object header or, while
++	 compacting, a distance that is a multiple of eight."
++	<var: #endOfMethod type: #usqInt>
++	<var: #address type: #usqInt>
++	<returnTypeC: #'CogMethod *'>
++	| address |
++	address := self roundUpLength: endOfMethod.
++	[address < mzFreeStart
++	 and: [(objectMemory long64At: address) = GapMarker]] whileTrue:
++		[address := address + 8].
++	^coInterpreter cCoerceSimple: address to: #'CogMethod *'
++]
++
+ { #category : 'simulation only' }
+ CogMethodZone >> methods [
+ 	<doNotGenerate>
+@@ -571,25 +624,25 @@ CogMethodZone >> occurrencesInYoungReferrers: cogMethod [
+ CogMethodZone >> planCompaction [
+ 	"Some methods have been freed.  Compute how much each survivor needs to
+ 	 move during the ensuing compaction and record it in the objectHeader field.
+-
+ 	 For Sista, where we want PICs to last so they can be observed, we need to keep PICs unless
+ 	 they are definitely unused.  So we need to identify unused PICs.  So in planCompact, zero the
+ 	 usage counts of all PICs, saving the actual usage count in blockEntryOffset.  Then in
+ 	 relocateMethodsPreCompaction (actually in relocateIfCallOrMethodReference:mcpc:delta:)
+ 	 restore the usage counts of used PICs.  Finally in compactCompiledCode, clear the blockEntryOffset
+ 	 of the unused PICs; they will then have a zero count and be reclaimed in the next code compaction."
+-	| delta cogMethod |
++	| cogMethod dest |
+ 	<var: #cogMethod type: #'CogMethod *'>
+-	delta := 0.
++	<var: #dest type: #usqInt>
++	dest := baseAddress.
+ 	cogMethod := cogit cCoerceSimple: baseAddress to: #'CogMethod *'.
+ 	[cogMethod asUnsignedInteger < mzFreeStart] whileTrue:
+-		[cogMethod cmType = CMFree
+-			ifTrue: [delta := delta - cogMethod blockSize]
+-			ifFalse:
+-				[self assert: (cogit cogMethodDoesntLookKosher: cogMethod) = 0.
+-				 cogMethod objectHeader: delta.
+-				 SistaVM ifTrue:
+-					[self savePICUsageCount: cogMethod]].
++		[cogMethod cmType ~= CMFree ifTrue:
++			[self assert: (cogit cogMethodDoesntLookKosher: cogMethod) = 0.
++			 dest := self addressFor: cogMethod afterCompactionUpTo: dest.
++			 cogMethod objectHeader: dest asInteger - cogMethod asInteger.
++			 dest := dest + cogMethod blockSize.
++			 SistaVM ifTrue:
++				[self savePICUsageCount: cogMethod]].
+ 		 cogMethod := self methodAfter: cogMethod]
+ ]
+ 
+diff --git a/smalltalksrc/VMMaker/CogX64Compiler.class.st b/smalltalksrc/VMMaker/CogX64Compiler.class.st
+index cd9d91204..ed2a7fe03 100644
+--- a/smalltalksrc/VMMaker/CogX64Compiler.class.st
++++ b/smalltalksrc/VMMaker/CogX64Compiler.class.st
+@@ -4754,6 +4754,38 @@ CogX64Compiler >> sizeImmediateGroup1: op at: pc [
+ 							ifFalse: [3]] }
+ ]
+ 
++{ #category : 'accessing' }
++CogX64Compiler >> startOfJumpAfter: previous [
++	"Answer the address of the first byte of what the processor decodes as the jump, call or
++	 return that I am.  previous is the instruction that runs just before me, or nil.
++	 A full call or jump ends with the two bytes of the indirect one.  A conditional jump is
++	 fused with a test or an and before it, and with a comparison, addition or subtraction
++	 unless the jump looks at the sign or the overflow flag; the pair is then decoded as one,
++	 from the first byte of the operation that sets the flags, which is a load of the constant
++	 and three more bytes if the constant does not fit in 32 bits."
++	<var: #previous type: #'AbstractInstruction *'>
++	<returnTypeC: #usqInt>
++	<inline: false>
++	| setter |
++	(opcode = CallFull or: [opcode = JumpFull]) ifTrue:
++		[^address + machineCodeSize - 2].
++	(previous notNil
++	 and: [opcode = JumpLongZero
++		or: [opcode = JumpLongNonZero
++		or: [opcode between: JumpZero and: JumpBelowOrEqual]]]) ifFalse:
++		[^address].
++	setter := previous opcode.
++	(setter = TstCqR or: [setter = AndRR or: [setter = AndCqR or: [setter = AndCwR]]]) ifFalse:
++		[((opcode between: JumpNegative and: JumpNoOverflow)
++		  or: [(setter = CmpRR or: [setter = CmpCqR or: [setter = CmpCwR or: [setter = CmpC32R
++			or: [setter = AddRR or: [setter = AddCqR or: [setter = AddCwR
++			or: [setter = SubRR or: [setter = SubCqR or: [setter = SubCwR]]]]]]]]]) not]) ifTrue:
++			[^address]].
++	^previous machineCodeSize > 7
++		ifTrue: [address - 3]
++		ifFalse: [previous address]
++]
++
+ { #category : 'encoding' }
+ CogX64Compiler >> stop [
+ 	"int3"
+diff --git a/smalltalksrc/VMMaker/Cogit.class.st b/smalltalksrc/VMMaker/Cogit.class.st
+index fca60e87b..559279891 100644
+--- a/smalltalksrc/VMMaker/Cogit.class.st
++++ b/smalltalksrc/VMMaker/Cogit.class.st
+@@ -778,7 +778,10 @@ Cogit class >> initializeBytecodeTable [
+ 
+ { #category : 'class initialization' }
+ Cogit class >> initializeCogMethodConstants [
+-	CMMegamorphicIC := 1 + (CMPolymorphicIC := 1 + (CMMethod := 1 + (CMFree := 1)))
++	CMMegamorphicIC := 1 + (CMPolymorphicIC := 1 + (CMMethod := 1 + (CMFree := 1))).
++	"See gapForPlaceInLine"
++	CodeLineSize := 64.
++	GapMarker := 1
+ ]
+ 
+ { #category : 'class initialization' }
+@@ -2978,6 +2981,151 @@ Cogit >> addCogMethodsToHeapMap [
+ 		cogMethod := methodZone methodAfter: cogMethod]
+ ]
+ 
++{ #category : 'generate machine code - placing' }
++Cogit >> addCostOfFetchingFrom: start to: end to: costs [
++	"Add what fetching the code from start to end costs the processor if the code is moved by
++	 0, 8, 16... bytes to the elements of costs.
++	 Count the boundaries between half lines, and those between lines once more: for processors
++	 that fetch and cache decoded instructions in blocks of 32 bytes (Intel's up to Skylake and
++	 its server variants) all boundaries matter, for most others only those between lines."
++	<var: #costs type: #'sqInt *'>
++	<inline: false>
++	| halfLine first last |
++	halfLine := CodeLineSize // 2.
++	0 to: CodeLineSize // 8 - 1 do:
++		[:i|
++		 first := i * 8 + start.
++		 last := i * 8 + end - 1.
++		 costs
++			at: i
++			put: (costs at: i)
++				+ (last // CodeLineSize) - (first // CodeLineSize)]
++]
++
++{ #category : 'generate machine code - placing' }
++Cogit >> addCostOfJump: instruction after: previous to: costs [
++	"Add one to the elements of costs for the places in which the jump, call or return that
++	 instruction is crosses a boundary between half lines or ends on one.  Intel's processors
++	 from Skylake to Cascade Lake, with the microcode that works around their erratum about
++	 jumps (SKX102), keep no such jump in the cache of decoded instructions, and decode the
++	 code around it again on every pass.
++	 previous is the instruction that runs just before it, or nil."
++	<var: #instruction type: #'AbstractInstruction *'>
++	<var: #previous type: #'AbstractInstruction *'>
++	<var: #costs type: #'sqInt *'>
++	<inline: false>
++	"Measuring aid: the weights of a processor that fetches by lines of 64 bytes only; no jump counts."
++	^self
++]
++
++{ #category : 'generate machine code - placing' }
++Cogit >> addCostOfLoopEndingAt: lastIndex to: costs [
++	"Add what one pass through the loop that the jump back at lastIndex belongs to costs the
++	 processor, for each place that the code may be moved to, to the elements of costs."
++	<var: #costs type: #'sqInt *'>
++	<var: #target type: #'AbstractInstruction *'>
++	<inline: false>
++	| index target |
++	target := (self abstractInstructionAt: lastIndex) getJmpTarget.
++	index := lastIndex.
++	[(self abstractInstructionAt: index) == target] whileFalse:
++		[index := index - 1].
++	self addCostOfPathFrom: index inPrimitive: false to: costs
++]
++
++{ #category : 'generate machine code - placing' }
++Cogit >> addCostOfPathFrom: firstIndex inPrimitive: inPrimitive to: costs [
++	"Add what running the code from the instruction at firstIndex costs the processor, for each
++	 place that the code may be moved to, to the elements of costs.
++	 Processors fetch and cache decoded instructions in aligned blocks, and a piece of straight
++	 code that crosses into another block needs another fetch; see also addCostOfJump:after:to:.
++	 Follow the path on which the inlined operations succeed: along unconditional jumps and
++	 those around the repair of an addition that overflowed, past other conditional jumps.
++	 The path of a loop goes past calls and ends with a jump back.
++	 The path of a primitive starts at the checked entry, where the jump over the fetch of the
++	 class index is taken if the receivers are immediate, and ends with the first return.
++	 Answer if the path has an end; that of a primitive has none if the primitive calls
++	 something or leaves with a jump, which is when its work is done elsewhere."
++	<var: #costs type: #'sqInt *'>
++	<var: #instruction type: #'AbstractInstruction *'>
++	<var: #previous type: #'AbstractInstruction *'>
++	<var: #target type: #'AbstractInstruction *'>
++	<inline: false>
++	| index instruction previous target start end opcode |
++	index := firstIndex.
++	start := (self abstractInstructionAt: index) address.
++	previous := nil.
++	[index < opcodeIndex] whileTrue:
++		[instruction := self abstractInstructionAt: index.
++		 index := index + 1.
++		 opcode := instruction opcode.
++		 end := instruction address + instruction machineCodeSize.
++		 (instruction isJump
++		  or: [opcode = Call or: [opcode = CallFull or: [opcode = CallR
++		  or: [opcode = JumpR or: [opcode = RetN]]]]]) ifTrue:
++			[self addCostOfJump: instruction after: previous to: costs].
++		 instruction machineCodeSize > 0 ifTrue:
++			[previous := instruction].
++		 inPrimitive ifTrue:
++			[opcode = RetN ifTrue:
++				[self addCostOfFetchingFrom: start to: end to: costs.
++				 ^true].
++			 (opcode = Call or: [opcode = CallFull or: [opcode = CallR or: [opcode = JumpR]]]) ifTrue:
++				[^false]].
++		 (instruction isJump or: [opcode = Call or: [opcode = CallFull]]) ifTrue:
++			[target := instruction getJmpTarget.
++			 (instruction isJump and: [self addressIsInInstructions: target])
++				ifTrue:
++					[(target address <= instruction address
++					  and: [opcode = JumpAboveOrEqual or: [opcode = Jump]]) ifTrue:
++						[inPrimitive ifTrue:
++							[^false].
++						 self addCostOfFetchingFrom: start to: end to: costs.
++						 ^true].
++					 (target address >= end
++					  and: [opcode = Jump
++						or: [opcode = JumpNoOverflow
++						or: [inPrimitive
++							and: [receiverTags ~= 0
++							and: [target address <= noCheckEntry address]]]]]) ifTrue:
++						[self addCostOfFetchingFrom: start to: end to: costs.
++						 start := target address.
++						 previous := nil.
++						 [(self abstractInstructionAt: index) == target] whileFalse:
++							[index := index + 1]]]
++				ifFalse:
++					[(inPrimitive and: [opcode = Jump or: [opcode = JumpLong or: [opcode = JumpFull]]]) ifTrue:
++						[^false].
++					 self addCostOfFetchingFrom: start to: end to: costs.
++					 start := end]]].
++	^false
++]
++
++{ #category : 'generate machine code - placing' }
++Cogit >> addCostOfPrimitiveTo: costs [
++	"If the method being generated has a primitive that answers without leaving its machine
++	 code, add what the way from the checked entry to the primitive's return costs the
++	 processor, for each place that the code may be moved to, to the elements of costs, which
++	 are all zero, and answer true.  Such a method is short and is called from loops, so that
++	 where it is matters as much as where the loop is.
++	 The primitives that only answer the receiver, a constant or an instance variable are
++	 left where they are."
++	<var: #costs type: #'sqInt *'>
++	<inline: false>
++	| index |
++	(primitiveIndex > 0
++	 and: [(coInterpreter isQuickPrimitiveIndex: primitiveIndex) not]) ifFalse:
++		[^false].
++	index := 0.
++	[(self abstractInstructionAt: index) == entry] whileFalse:
++		[index := index + 1].
++	(self addCostOfPathFrom: index inPrimitive: true to: costs) ifTrue:
++		[^true].
++	0 to: CodeLineSize // 8 - 1 do:
++		[:i| costs at: i put: 0].
++	^false
++]
++
+ { #category : 'method map' }
+ Cogit >> addToMap: annotation instruction: instruction byte: byte at: address for: mcpc [
+ 
+@@ -5980,6 +6128,7 @@ Cogit >> fillInMegamorphicICHeader: pic numArgs: numArgs selector: selector [
+ 	pic picHasMNUCase: false.
+ 	pic picNumCases: 0.
+ 	pic picUsage: 0.
++	pic cmKeepsLineOffset: false.
+ 	self assert: pic cmType = CMMegamorphicIC.
+ 	self assert: pic selector = selector.
+ 	self assert: pic cmNumArgs = numArgs.
+@@ -6048,6 +6197,7 @@ Cogit >> fillInPICHeader: pic numArgs: numArgs numCases: numCases hasMNUCase: ha
+ 	pic picHasMNUCase: hasMNUCase.
+ 	pic picNumCases: numCases.
+ 	pic picUsage: 0.
++	pic cmKeepsLineOffset: false.
+ 	self assert: pic cmType = CMPolymorphicIC.
+ 	self assert: pic selector = selector.
+ 	self assert: pic cmNumArgs = numArgs.
+@@ -6329,6 +6479,42 @@ Cogit >> freeUnmarkedMachineCode [
+ 			[self flushICacheFrom: methodZoneBase asUnsignedInteger to: methodZone limitZony asUnsignedInteger]]
+ ]
+ 
++{ #category : 'generate machine code - placing' }
++Cogit >> gapForPlaceInLine [
++	"On most x86_64 processors the same code takes half as long again in one place of a cache
++	 line as in another.  Answer the number of bytes to leave free before the method being
++	 generated so that its loops, and its primitive if that answers in machine code, are in a
++	 good place, or -1 if it has neither.
++	 Of equally good places take the first in the line and not the nearest, so that the method
++	 gets the same place, and the same speed, whatever has been compiled before it.
++	 All instructions must have their addresses."
++	| costs hasPath gap place |
++	<var: #costs declareC: 'sqInt costs[CodeLineSize / 8]'>
++	<inline: false>
++	backEnd speedDependsOnPlaceInLine ifFalse:
++		[^-1].
++	self cCode: [] inSmalltalk: [costs := CArrayAccessor on: (Array new: CodeLineSize // 8)].
++	0 to: CodeLineSize // 8 - 1 do:
++		[:i| costs at: i put: 0].
++	hasPath := self addCostOfPrimitiveTo: costs.
++	0 to: opcodeIndex - 1 do:
++		[:i|
++		 (self isLoopEnd: (self abstractInstructionAt: i)) ifTrue:
++			[hasPath := true.
++			 self addCostOfLoopEndingAt: i to: costs]].
++	hasPath ifFalse:
++		[^-1].
++	methodZone numMethods = 0 ifTrue: "see addressFor:afterCompactionUpTo:"
++		[^0].
++	gap := 0 - methodLabel address bitAnd: CodeLineSize - 1.
++	8 to: CodeLineSize - 8 by: 8 do:
++		[:offset|
++		 place := offset - methodLabel address bitAnd: CodeLineSize - 1.
++		 (costs at: place // 8) < (costs at: gap // 8) ifTrue:
++			[gap := place]].
++	^gap
++]
++
+ { #category : 'compile abstract instructions' }
+ Cogit >> gen: opcode [ "<Integer>"
+ 	| abstractInstruction |
+@@ -7275,7 +7461,7 @@ Cogit >> generateCogFullBlock [
+ 	 that fixes up jumps.  When fixing up a jump the jump is not allowed to
+ 	 choose a smaller offset but must stick to the size set in the second pass."
+ 	<returnTypeC: #'CogMethod *'>
+-	| codeSize headerSize mapSize totalSize startAddress result method |
++	| codeSize headerSize mapSize totalSize gap startAddress result method |
+ 	<var: #method type: #'CogMethod *'>
+ 	headerSize := self sizeof: CogMethod.
+ 	methodLabel address: methodZone freeStart.
+@@ -7290,14 +7476,18 @@ Cogit >> generateCogFullBlock [
+ 	totalSize := methodZone roundUpLength: headerSize + codeSize + mapSize.
+ 	totalSize > MaxMethodSize ifTrue:
+ 		[^self cCoerceSimple: MethodTooBig to: #'CogMethod *'].
+-	startAddress := methodZone allocate: totalSize.
++	gap := self gapForPlaceInLine.
++	startAddress := methodZone allocate: totalSize afterGap: (gap max: 0).
+ 	startAddress = 0 ifTrue:
+ 		[^self cCoerceSimple: InsufficientCodeSpace to: #'CogMethod *'].
++	gap > 0 ifTrue:
++		[self moveInstructionsBy: gap].
+ 	self assert: startAddress + cbEntryOffset = fullBlockEntry address.
+ 	self assert: startAddress + cbNoSwitchEntryOffset = fullBlockNoContextSwitchEntry address.
+ 	
+ 	self 
+ 		enableCodeZoneWriteDuring: [   
++			methodZone fillGapFrom: startAddress - (gap max: 0) to: startAddress.
+ 			result := self outputInstructionsAt: startAddress + headerSize.
+ 			self assert: startAddress + headerSize + codeSize = result.
+ 			backEnd padIfPossibleWithStopsFrom: result to: startAddress + totalSize - mapSize - 1.
+@@ -7307,6 +7497,7 @@ Cogit >> generateCogFullBlock [
+ 			method := self fillInMethodHeader: (self cCoerceSimple: startAddress to: #'CogMethod *')
+ 							size: totalSize
+ 							selector: objectMemory nilObject.
++			method cmKeepsLineOffset: gap >= 0.
+ 			method picHasMNUCaseOrCMIsFullBlock: true.
+ 			postCompileHook ifNotNil:
+ 				[self perform: postCompileHook with: method.
+@@ -7324,7 +7515,7 @@ Cogit >> generateCogMethod: selector [
+ 	 that fixes up jumps.  When fixing up a jump the jump is not allowed to
+ 	 choose a smaller offset but must stick to the size set in the second pass."
+ 	<returnTypeC: #'CogMethod *'>
+-	| codeSize headerSize mapSize totalSize startAddress result method |
++	| codeSize headerSize mapSize totalSize gap startAddress result method |
+ 	<var: #method type: #'CogMethod *'>
+ 
+ 	headerSize := self sizeof: CogMethod.
+@@ -7339,14 +7530,18 @@ Cogit >> generateCogMethod: selector [
+ 	totalSize := methodZone roundUpLength: headerSize + codeSize + mapSize.
+ 	totalSize > MaxMethodSize ifTrue:
+ 		[^self cCoerceSimple: MethodTooBig to: #'CogMethod *'].
+-	startAddress := methodZone allocate: totalSize.
++	gap := self gapForPlaceInLine.
++	startAddress := methodZone allocate: totalSize afterGap: (gap max: 0).
+ 	startAddress = 0 ifTrue:
+ 		[^self cCoerceSimple: InsufficientCodeSpace to: #'CogMethod *'].
++	gap > 0 ifTrue:
++		[self moveInstructionsBy: gap].
+ 	self assert: startAddress + cmEntryOffset = entry address.
+ 	self assert: startAddress + cmNoCheckEntryOffset = noCheckEntry address.
+ 
+ 	self 
+ 		enableCodeZoneWriteDuring: [  
++			methodZone fillGapFrom: startAddress - (gap max: 0) to: startAddress.
+ 			result := self outputInstructionsAt: startAddress + headerSize.
+ 			self assert: startAddress + headerSize + codeSize = result.
+ 			backEnd padIfPossibleWithStopsFrom: result to: startAddress + totalSize - mapSize - 1.
+@@ -7354,6 +7549,7 @@ Cogit >> generateCogMethod: selector [
+ 			method := self fillInMethodHeader: (self cCoerceSimple: startAddress to: #'CogMethod *')
+ 							size: totalSize
+ 							selector: selector.
++			method cmKeepsLineOffset: gap >= 0.
+ 			postCompileHook ifNotNil:
+ 				[self perform: postCompileHook with: method.
+ 				 postCompileHook := nil]]  
+@@ -8364,6 +8560,21 @@ Cogit >> isDirectedSuper: descriptor extA: exta extB: extb [
+ 	  and: [extb >= 64]]
+ ]
+ 
++{ #category : 'generate machine code - placing' }
++Cogit >> isLoopEnd: instruction [
++	"Answer if instruction is the jump back of a loop in the bytecode, the one after the test of
++	 the stack limit in genJumpBackTo:.  Other jumps back retry something that is rarely retried."
++	<var: #instruction type: #'AbstractInstruction *'>
++	<var: #target type: #'AbstractInstruction *'>
++	<inline: true>
++	| target |
++	instruction opcode = JumpAboveOrEqual ifFalse:
++		[^false].
++	target := instruction getJmpTarget.
++	^(self addressIsInInstructions: target)
++	  and: [target address <= instruction address]
++]
++
+ { #category : 'accessing' }
+ Cogit >> isMNUPicAbortDiscriminatorValue [
+ 	"This value is used to decide between MNU processing
+@@ -9719,6 +9930,25 @@ Cogit >> mnuOffset [
+ 	^missOffset
+ ]
+ 
++{ #category : 'generate machine code - placing' }
++Cogit >> moveInstructionsBy: delta [
++	"Generate the code again for a place that is delta bytes further.  All sizes stay the same
++	 because delta is a multiple of any alignment in the code."
++	<var: #instruction type: #'AbstractInstruction *'>
++	| instruction |
++	<inline: false>
++	methodLabel concretizeAt: methodLabel address + delta.
++	"First all addresses, because jumps refer to those of their targets."
++	0 to: opcodeIndex - 1 do:
++		[:i|
++		instruction := self abstractInstructionAt: i.
++		instruction address: instruction address + delta].
++	0 to: opcodeIndex - 1 do:
++		[:i|
++		instruction := self abstractInstructionAt: i.
++		instruction concretizeAt: instruction address]
++]
++
+ { #category : 'compile abstract instructions' }
+ Cogit >> needsFrameIfImmutability: stackDelta [
+ 	^ IMMUTABILITY
+diff --git a/smalltalksrc/VMMakerTests/VMCodeCompactionTest.class.st b/smalltalksrc/VMMakerTests/VMCodeCompactionTest.class.st
+index 05aee0486..8e7bf8209 100644
+--- a/smalltalksrc/VMMakerTests/VMCodeCompactionTest.class.st
++++ b/smalltalksrc/VMMakerTests/VMCodeCompactionTest.class.st
+@@ -69,6 +69,32 @@ VMCodeCompactionTest >> initialCodeSize [
+ 	^ 16 * 1024
+ ]
+ 
++{ #category : 'methods under test' }
++VMCodeCompactionTest >> methodWithLoop [
++
++	| sum |
++	sum := 0.
++	1 to: 10 do: [ :i | sum := sum + i ].
++	^ sum
++]
++
++{ #category : 'running' }
++VMCodeCompactionTest >> setUp [
++
++	super setUp.
++	self initializeSpecialSelectors
++]
++
++{ #category : 'running' }
++VMCodeCompactionTest >> setUpTrampolines [
++
++	super setUpTrampolines.
++
++	cogit ceSendMustBeBooleanAddFalseTrampoline: (self compileTrampoline: [ cogit RetN: 0 ] named: #ceSendMustBeBooleanAddFalseTrampoline).
++	cogit ceSendMustBeBooleanAddTrueTrampoline: (self compileTrampoline: [ cogit RetN: 0 ] named: #ceSendMustBeBooleanAddTrueTrampoline).
++	cogit ceCheckForInterruptTrampoline: (self compileTrampoline: [ cogit RetN: 0 ] named: #ceCheckForInterruptTrampoline)
++]
++
+ { #category : 'tests' }
+ VMCodeCompactionTest >> testCompactDuringInterpreterPrimitiveThatMovesCurrentMethodWhenShouldNotCrashFromMachineCodeMethod [
+ 
+@@ -174,6 +200,38 @@ VMCodeCompactionTest >> testCompactingAnUnusedMethodCompactsRemainingMethodToThe
+ 
+ ]
+ 
++{ #category : 'tests' }
++VMCodeCompactionTest >> testCompactingKeepsTheLineOffsetOfAMethodWithALoop [
++
++	| firstMethod before loopMethod oldAddress methodOop newMethod previous method |
++	cogit backEnd speedDependsOnPlaceInLine ifFalse: [ ^ self skip ].
++
++	"One method that stays, one that goes, and one with a loop"
++	before := self jitMethod: (self findMethod: #methodReturningNil) selector: memory nilObject.
++	before cmUsageCount: 5.
++	firstMethod := self jitMethod: (self findMethod: #methodToCompile1) selector: memory trueObject.
++	firstMethod cmUsageCount: 0.
++	loopMethod := self jitMethod: (self findMethod: #methodWithLoop) selector: memory falseObject.
++	loopMethod cmUsageCount: 5.
++	oldAddress := loopMethod address.
++	methodOop := loopMethod methodObject.
++
++	self fillCodeZone.
++	self createBaseFrame.
++	interpreter commenceCogCompiledCodeCompaction.
++
++	newMethod := (interpreter cogMethodOf: methodOop) asInteger.
++	self assert: newMethod < oldAddress.
++	self assert: newMethod \\ 64 equals: oldAddress \\ 64.
++
++	"Walking the zone finds the method, right after the one that stayed"
++	previous := cogit cogMethodSurrogateAt: cogit methodZoneBase.
++	method := cogit methodZone methodAfter: previous.
++	self assert: previous asInteger equals: before address.
++	self assert: method asInteger equals: newMethod.
++	self assert: newMethod - (previous asInteger + previous blockSize) < 64
++]
++
+ { #category : 'tests' }
+ VMCodeCompactionTest >> testCompactingShouldRelocateInSendsLiterals [
+ 
+@@ -591,6 +649,64 @@ VMCodeCompactionTest >> testCompactingShouldRelocatePICMNUAbortCallsite [
+ 		equals: cogit cePICAbortTrampoline
+ ]
+ 
++{ #category : 'tests' }
++VMCodeCompactionTest >> testMethodWithALoopIsAlwaysInTheSamePlaceOfALineWhereItsLoopCrossesFewestBoundaries [
++
++	| offsets |
++	cogit backEnd speedDependsOnPlaceInLine ifFalse: [ ^ self skip ].
++
++	offsets := Set new.
++	1 to: 8 do: [ :i | | method |
++		"Other methods before it, so that the free space starts somewhere else in a line each time"
++		i timesRepeat: [ self jitMethod: (self findMethod: #methodReturningNil) ].
++		method := self jitMethod: (self findMethod: #methodWithLoop).
++		self assert: method cmKeepsLineOffset.
++		offsets add: method address \\ 64.
++		"Asked again, it is in the best place already"
++		self assert: cogit gapForPlaceInLine equals: 0 ].
++	self assert: offsets size equals: 1
++]
++
++{ #category : 'tests' }
++VMCodeCompactionTest >> testMethodWithAPrimitiveInMachineCodeIsAlwaysInTheSamePlaceOfALine [
++
++	| association offsets |
++	cogit backEnd speedDependsOnPlaceInLine ifFalse: [ ^ self skip ].
++
++	"As SmallInteger>>+, whose primitive adds and returns in machine code"
++	association := self newObjectWithSlots: 2.
++	memory storePointer: 1 ofObject: association withValue: self setSmallIntegerClassIntoClassTable.
++	offsets := Set new.
++	1 to: 8 do: [ :i | | method |
++		i timesRepeat: [ self jitMethod: (self findMethod: #methodReturningNil) ].
++		method := cogit
++			cog: (methodBuilder newMethod
++				bytecodes: #[ 16rF8 16r01 16r00 "primitive 1" 16r4C "push receiver" 16r5C "return top" ];
++				numberOfArguments: 1;
++				literals: { memory nilObject. association };
++				isPrimitive: true;
++				buildMethod)
++			selector: memory nilObject.
++		self assert: method cmKeepsLineOffset.
++		offsets add: method address \\ 64.
++		"Asked again, it is in the best place already"
++		self assert: cogit gapForPlaceInLine equals: 0 ].
++	self assert: offsets size equals: 1
++]
++
++{ #category : 'tests' }
++VMCodeCompactionTest >> testMethodWithAPrimitiveOutsideMachineCodeIsPlacedAsBefore [
++
++	| method |
++	cogit backEnd speedDependsOnPlaceInLine ifFalse: [ ^ self skip ].
++
++	"The receivers are no SmallIntegers, so the primitive is the interpreter's"
++	self jitMethod: (self findMethod: #methodReturningNil).
++	method := self jitMethod: (self findMethod: #methodThatCallPrimitive1:).
++	self deny: method cmKeepsLineOffset.
++	self assert: cogit gapForPlaceInLine equals: -1
++]
++
+ { #category : 'tests' }
+ VMCodeCompactionTest >> testRelocatingAMethodDoesNotAffectTheFrameCreationPushes [
+ 
